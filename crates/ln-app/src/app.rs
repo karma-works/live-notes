@@ -799,7 +799,10 @@ impl AppView {
                 ChatGptSignIn => (t("setup-chatgpt").to_string(), vec![(t("setup-chatgpt-action"), 0)]),
                 MicrophoneDenied => (t("setup-mic").to_string(), vec![(t("open-system-settings"), 1)]),
                 TranscriptionModelMissing => (t("setup-model").to_string(), vec![]),
-                LlamaServerMissing => (t("setup-llama").to_string(), vec![]),
+                LlamaServerMissing => {
+                    let key = if cfg!(target_os = "linux") { "setup-llama-linux" } else { "setup-llama" };
+                    (t(key).to_string(), vec![])
+                }
                 ModelsDownloading => continue,
             };
             let mut row = v_flex().gap_1().child(div().text_xs().text_color(theme.muted_foreground).child(text));
