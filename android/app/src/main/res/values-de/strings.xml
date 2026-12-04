@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Aufnahme -->
+    <string name="record_start">Aufnahme starten</string>
+    <string name="record_stop">Beenden</string>
+    <string name="recording_notification">Aufnahme läuft</string>
+    <string name="recording_hint">Nimmt auch bei gesperrtem Bildschirm weiter auf.</string>
+    <string name="input_level">Eingangspegel</string>
+    <string name="record_failed">Die Aufnahme konnte nicht gestartet werden. Nutzt eine andere App das Mikrofon?</string>
+    <string name="mic_denied">Ohne Mikrofonzugriff kann Live Notes nicht aufnehmen.</string>
+    <string name="open_settings">Einstellungen öffnen</string>
+    <string name="battery_reason">Manche Handys beenden lange Aufnahmen, um Akku zu sparen; erlaube Live Notes deshalb, ohne Akku-Einschränkung zu laufen.</string>
+    <string name="battery_allow">Erlauben</string>
+    <string name="not_now">Nicht jetzt</string>
+    <string name="channel_recording">Aufnahme</string>
+    <string name="channel_upload">Übertragung</string>
+    <string name="upload_notification">Aufnahme wird an Live Notes übertragen</string>
+
+    <!-- Notizen -->
+    <string name="search_notes">Notizen durchsuchen</string>
+    <string name="clear_search">Suche leeren</string>
+    <string name="settings">Einstellungen</string>
+    <string name="back">Zurück</string>
+    <string name="notes_empty">Noch keine Notizen. Starte eine Aufnahme.</string>
+    <string name="search_empty">Keine Notiz passt zu „%1$s“.</string>
+    <string name="unreachable_no_cache">Der Rechner ist nicht erreichbar. Prüfe, ob Tailscale an ist, und versuche es erneut.</string>
+    <string name="notes_load_failed">Die Notizen konnten nicht geladen werden.</string>
+    <string name="try_again">Erneut versuchen</string>
+    <string name="offline_as_of">Offline – Stand %1$s</string>
+    <string name="offline_copy">Gespeicherte Fassung</string>
+    <string name="note_load_failed">Diese Notiz konnte nicht geladen werden.</string>
+
+    <!-- Warteschlange -->
+    <plurals name="queue_waiting">
+        <item quantity="one">%d Eintrag wartet auf Übertragung</item>
+        <item quantity="other">%d Einträge warten auf Übertragung</item>
+    </plurals>
+    <plurals name="queue_processing">
+        <item quantity="one">%d Eintrag wird auf dem Rechner verarbeitet</item>
+        <item quantity="other">%d Einträge werden auf dem Rechner verarbeitet</item>
+    </plurals>
+    <plurals name="queue_failed">
+        <item quantity="one">%d Eintrag fehlgeschlagen</item>
+        <item quantity="other">%d Einträge fehlgeschlagen</item>
+    </plurals>
+    <string name="expand">Einträge zeigen</string>
+    <string name="collapse">Einträge ausblenden</string>
+    <string name="item_recording">Aufnahme, %1$s</string>
+    <string name="item_share">Geteilter Text</string>
+    <string name="status_waiting">Wartet auf den Rechner</string>
+    <string name="stage_queued">Wartet auf dem Rechner</string>
+    <string name="stage_converting">Wird umgewandelt</string>
+    <string name="stage_transcribing">Wird transkribiert</string>
+    <string name="stage_summarizing">Wird zusammengefasst</string>
+    <string name="stage_fetching">Seite wird geladen</string>
+    <string name="stage_writing">Notiz wird gespeichert</string>
+    <string name="stage_processing">Wird verarbeitet</string>
+    <string name="error_missing_audio">Die Tondatei fehlt auf diesem Handy.</string>
+    <string name="error_rejected">Der Rechner hat den Eintrag abgelehnt.</string>
+    <string name="resend">Erneut senden</string>
+    <string name="discard">Verwerfen</string>
+
+    <!-- Teilen -->
+    <string name="share_sent">An Live Notes gesendet</string>
+    <string name="share_queued">Wird gesendet, sobald der Rechner erreichbar ist</string>
+    <string name="share_failed">Live Notes hat das abgelehnt. Details in der App.</string>
+    <string name="share_not_paired">Live Notes ist noch nicht gekoppelt. Wird nach dem Koppeln gesendet.</string>
+    <string name="share_empty">Nichts zum Senden</string>
+
+    <!-- Koppeln und Einstellungen -->
+    <string name="not_paired">Scanne den QR-Code in Live Notes auf dem Rechner unter Einstellungen → Handy, um dieses Handy zu koppeln.</string>
+    <string name="enter_manually">Manuell eingeben</string>
+    <string name="server_address">Adresse</string>
+    <string name="server_key">Schlüssel</string>
+    <string name="connect">Verbinden</string>
+    <string name="connecting">Verbinde …</string>
+    <string name="paired_ok">Gekoppelt mit %1$s</string>
+    <string name="paired_offline">Gekoppelt mit %1$s. Der Rechner ist gerade nicht erreichbar.</string>
+    <string name="pair_invalid_link">Dieser Kopplungslink ist ungültig.</string>
+    <string name="pair_fields_missing">Gib Adresse und Schlüssel ein.</string>
+    <string name="pair_rejected">Der Schlüssel wurde abgelehnt. Zeige in Live Notes einen neuen QR-Code an.</string>
+    <string name="pair_unreachable">Unter dieser Adresse ist der Rechner nicht erreichbar.</string>
+    <string name="pair_not_live_notes">Unter dieser Adresse läuft kein Live Notes.</string>
+    <string name="server_unauthorized">Der Schlüssel dieses Handys gilt nicht mehr. Koppele es in den Einstellungen neu.</string>
+    <string name="server_outdated">Live Notes auf dem Rechner ist zu alt für diese App. Aktualisiere es dort.</string>
+    <string name="pair_again">Trennen</string>
+    <string name="pair_again_hint">Danach den QR-Code in Live Notes erneut scannen, um neu zu koppeln.</string>
+</resources>

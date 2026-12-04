@@ -256,4 +256,16 @@ clip-copy = Copy
 clip-copied = Token copied to clipboard
 clip-regenerate = Regenerate
 clip-regenerated = New token created. Enter it in the extension.
-clip-token-not-stored = No keyring available: the token is valid only until the app quits.
+clip-token-not-stored = The token could be stored neither in the keyring nor in a file: it is valid only until the app quits.
+
+# Phone (docs/companion-api.md)
+phone-section = Phone
+phone-hint = With the Android app “Live Notes” you record on the go and share links, e.g. from X. The notes are created here; you can read them on the phone. The connection runs through your tailnet.
+phone-pair = Pair phone
+phone-retry = Check again
+phone-endpoint-off = Turn on “Accept requests from the browser extension” above. The phone uses the same access.
+phone-no-tailscale = Tailscale isn't running on this computer. Install Tailscale, sign in, then check again.
+phone-serve = Make Live Notes available in your tailnet once. Run this in a terminal:
+phone-command-copied = Command copied
+phone-scan = Scan the code with the phone's camera. The app takes over address and token.
+phone-done = Done

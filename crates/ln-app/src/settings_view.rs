@@ -31,6 +31,11 @@ pub struct SettingsView {
     category_hint: Entity<InputState>,
     decision_models: [Entity<InputState>; 2],
     clip_port: Entity<InputState>,
+    /// Result of „Handy koppeln“; holds the token while the QR code is shown.
+    pairing: Option<ln_core::companion::Pairing>,
+    /// Tour: show only the phone section, so its screenshot needs no scrolling.
+    #[cfg(feature = "screenshots")]
+    tour_phone_only: bool,
 }
 
 const EXTRA_LANGS: [&str; 6] = ["it", "pt", "nl", "ja", "ko", "ru"];
@@ -56,6 +61,9 @@ impl SettingsView {
         SettingsView {
             core,
             clip_port,
+            pairing: None,
+            #[cfg(feature = "screenshots")]
+            tour_phone_only: false,
             openai_key,
             openrouter_key,
             role_models,
@@ -273,6 +281,68 @@ impl SettingsView {
             sec = sec.child(div().text_xs().text_color(theme.warning).child(t("clip-token-not-stored")));
         }
         sec
+    }
+
+    /// Pairing the Android app over Tailscale (`docs/companion-api.md`). The QR code holds the
+    /// token, so it appears only after a click and disappears with „Fertig“.
+    fn render_phone(&self, cx: &mut Context<Self>) -> Div {
+        use ln_core::companion::Pairing;
+        let theme = cx.theme().clone();
+        let sec = Self::section(t("phone-section"), cx).child(div().text_xs().text_color(theme.muted_foreground).child(t("phone-hint")));
+        let check = |id: &'static str, label: &'static str, primary: bool| {
+            let b = Button::new(id).small().label(t(label)).on_click(cx.listener(|this, _, _, cx| {
+                this.pairing = Some(this.core.companion_pairing());
+                cx.notify();
+            }));
+            h_flex().child(if primary { b.primary() } else { b })
+        };
+        match &self.pairing {
+            None => sec.child(check("phone-pair", "phone-pair", true)),
+            Some(Pairing::EndpointOff) => sec.child(div().text_xs().text_color(theme.warning).child(t("phone-endpoint-off"))).child(check(
+                "phone-retry",
+                "phone-retry",
+                false,
+            )),
+            Some(Pairing::NoTailscale) => sec.child(div().text_xs().text_color(theme.warning).child(t("phone-no-tailscale"))).child(check(
+                "phone-retry",
+                "phone-retry",
+                false,
+            )),
+            Some(Pairing::NotServed { command }) => {
+                let cmd = command.clone();
+                sec.child(div().text_xs().text_color(theme.muted_foreground).child(t("phone-serve")))
+                    .child(h_flex().gap_2().child(div().flex_1().text_sm().font_family("monospace").child(command.clone())).child(
+                        Button::new("phone-copy").small().label(t("clip-copy")).on_click(move |_, window, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(cmd.clone()));
+                            window.push_notification(t("phone-command-copied"), cx);
+                        }),
+                    ))
+                    .child(check("phone-retry", "phone-retry", false))
+            }
+            Some(Pairing::Ready { link, url }) => sec
+                .child(div().text_xs().text_color(theme.muted_foreground).child(t("phone-scan")))
+                .child(h_flex().child(qr_code(link)))
+                .child(div().text_xs().text_color(theme.muted_foreground).child(url.clone()))
+                .child(h_flex().child(Button::new("phone-done").small().label(t("phone-done")).on_click(cx.listener(|this, _, _, cx| {
+                    this.pairing = None;
+                    cx.notify();
+                })))),
+        }
+    }
+
+    /// The tour shows the QR code without a real tailnet.
+    #[cfg(feature = "screenshots")]
+    pub(crate) fn show_pairing(&mut self, p: ln_core::companion::Pairing, cx: &mut Context<Self>) {
+        self.pairing = Some(p);
+        self.tour_phone_only = true;
+        cx.notify();
+    }
+
+    #[cfg(feature = "screenshots")]
+    pub(crate) fn end_tour_pairing(&mut self, cx: &mut Context<Self>) {
+        self.pairing = None;
+        self.tour_phone_only = false;
+        cx.notify();
     }
 
     pub fn chatgpt_changed(&mut self, first_sign_in: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -734,6 +804,17 @@ fn gb(bytes: u64) -> String {
 impl Render for SettingsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _slow = crate::app::SlowGuard(std::time::Instant::now(), "settings_view::render");
+        #[cfg(feature = "screenshots")]
+        if self.tour_phone_only {
+            let theme = cx.theme().clone();
+            return div()
+                .id("settings")
+                .size_full()
+                .bg(theme.background)
+                .text_color(theme.foreground)
+                .child(v_flex().p_6().gap_4().max_w(px(680.)).child(self.render_phone(cx)))
+                .into_any_element();
+        }
         let s = self.core.settings();
         let theme = cx.theme().clone();
         let core = self.core.clone();
@@ -1006,25 +1087,52 @@ impl Render for SettingsView {
                 ),
             );
 
-        div().id("settings").size_full().bg(theme.background).text_color(theme.foreground).overflow_y_scrollbar().child(
-            v_flex()
-                .p_6()
-                .gap_4()
-                .max_w(px(680.))
-                .child(div().text_xl().font_semibold().child(t("settings")))
-                .child(self.render_overview(cx))
-                .child(general)
-                .child(self.render_probe(cx))
-                .child(transcription)
-                .child(languages)
-                .child(self.render_chatgpt(cx))
-                .child(assistant)
-                .child(self.render_categories(cx))
-                .child(live)
-                .child(self.render_clip(cx))
-                .child(privacy)
-                .child(models)
-                .child(costs),
-        )
+        div()
+            .id("settings")
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .overflow_y_scrollbar()
+            .child(
+                v_flex()
+                    .p_6()
+                    .gap_4()
+                    .max_w(px(680.))
+                    .child(div().text_xl().font_semibold().child(t("settings")))
+                    .child(self.render_overview(cx))
+                    .child(general)
+                    .child(self.render_probe(cx))
+                    .child(transcription)
+                    .child(languages)
+                    .child(self.render_chatgpt(cx))
+                    .child(assistant)
+                    .child(self.render_categories(cx))
+                    .child(live)
+                    .child(self.render_clip(cx))
+                    .child(self.render_phone(cx))
+                    .child(privacy)
+                    .child(models)
+                    .child(costs),
+            )
+            .into_any_element()
     }
+}
+
+/// A QR code drawn as squares, dark on white with the quiet zone scanners need (also in the
+/// dark theme).
+fn qr_code(data: &str) -> Div {
+    let Ok(code) = qrcode::QrCode::new(data.as_bytes()) else { return div() };
+    let width = code.width();
+    let colors = code.to_colors();
+    let module = px(5.);
+    let mut grid = v_flex().p(px(20.)).bg(gpui::white()).flex_none();
+    for row in colors.chunks(width) {
+        let mut line = h_flex();
+        for c in row {
+            let cell = div().size(module).flex_none();
+            line = line.child(if *c == qrcode::Color::Dark { cell.bg(gpui::black()) } else { cell });
+        }
+        grid = grid.child(line);
+    }
+    grid
 }

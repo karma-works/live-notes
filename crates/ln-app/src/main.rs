@@ -73,6 +73,34 @@ fn main() {
         core.shutdown();
         std::process::exit(0);
     }
+    // Pairing the Android app on a computer without a window: prints the QR code of the
+    // pairing link (`docs/companion-api.md`), or what is missing.
+    if args.iter().any(|a| a == "--pair") {
+        let code = match core.companion_pairing() {
+            ln_core::companion::Pairing::Ready { link, url } => {
+                match qrcode::QrCode::new(link.as_bytes()) {
+                    Ok(qr) => println!("{}", qr.render::<qrcode::render::unicode::Dense1x2>().quiet_zone(true).build()),
+                    Err(e) => eprintln!("QR code: {e}"),
+                }
+                println!("Scan the code with the phone's camera to pair the Live Notes app with {url}.");
+                0
+            }
+            ln_core::companion::Pairing::NotServed { command } => {
+                eprintln!("Live Notes is not reachable in your tailnet yet. Run once:\n\n    {command}\n\nthen `live-notes --pair` again.");
+                2
+            }
+            ln_core::companion::Pairing::NoTailscale => {
+                eprintln!("Tailscale is not running on this computer. Install it, sign in (`tailscale up`) and try again.");
+                2
+            }
+            ln_core::companion::Pairing::EndpointOff => {
+                eprintln!("The endpoint for the browser extension and the phone is turned off in the settings of Live Notes.");
+                2
+            }
+        };
+        core.shutdown();
+        std::process::exit(code);
+    }
     // Headless browser-extension endpoint (verification): `--serve-clip` serves until killed and
     // prints status and token, so `curl` can drive `docs/clip-api.md` without a window.
     if args.iter().any(|a| a == "--serve-clip") {

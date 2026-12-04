@@ -197,13 +197,24 @@ impl SecretStore for BrokenStore {
 }
 
 #[test]
-fn token_without_secret_store_lives_in_memory() {
+fn token_without_secret_store_lives_in_a_private_file() {
     let dir = tempfile::tempdir().unwrap();
-    let (core, _rx) = Core::start(AppPaths::in_dir(dir.path()), Arc::new(BrokenStore)).unwrap();
+    let paths = AppPaths::in_dir(dir.path());
+    let (core, _rx) = Core::start(paths.clone(), Arc::new(BrokenStore)).unwrap();
     let t = core.clip_token();
     assert_eq!(t.len(), 64);
-    assert!(!core.clip_token_stored());
+    assert!(core.clip_token_stored());
     assert_eq!(core.clip_token(), t);
+    let file = paths.data_dir.join(TOKEN_KEY);
+    #[cfg(unix)]
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o777, 0o600);
+    core.shutdown();
+    drop(core);
+    // A headless computer keeps its token across restarts, so the paired phone keeps working.
+    let (core, _rx) = Core::start(paths, Arc::new(BrokenStore)).unwrap();
+    assert_eq!(core.clip_token(), t);
+    let t2 = core.regenerate_clip_token();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), t2);
     core.shutdown();
 }
 
@@ -288,7 +299,7 @@ fn endpoint_saves_page_and_video_notes() {
     assert_eq!(http(port, "GET", "/v1/ping", &[("Authorization", &auth), ("Origin", "https://evil.example")], "").0, 403);
     assert_eq!(http(port, "OPTIONS", "/v1/clip", &[ext], "").0, 204);
     let (code, v) = http(port, "GET", "/v1/ping", &[("Authorization", &auth), ext], "");
-    assert_eq!((code, v["app"].as_str(), v["api"].as_u64()), (200, Some("live-notes"), Some(1)));
+    assert_eq!((code, v["app"].as_str(), v["api"].as_u64()), (200, Some("live-notes"), Some(2)));
     assert_eq!(http(port, "POST", "/v1/clip", &[("Authorization", &auth)], "{not json").0, 400);
     assert_eq!(http(port, "POST", "/v1/clip", &[("Authorization", &auth)], r#"{"kind":"page","url":"https://x.example"}"#).0, 400);
     assert_eq!(http(port, "GET", "/v1/clip/unknown", &[("Authorization", &auth)], "").0, 404);
@@ -379,4 +390,167 @@ fn page_is_saved_without_a_summary_model() {
     assert!(text.contains("## Summary\n> **No summary:** The OpenRouter API key is missing."), "{text}");
     assert!(text.contains("## Page text\nOnly text.\n"));
     core.shutdown();
+}
+
+// ---- companion app (docs/companion-api.md) ------------------------------------------------
+
+fn wait_item(port: u16, auth: &str, id: &str) -> serde_json::Value {
+    for _ in 0..400 {
+        let (code, v) = http(port, "GET", &format!("/v1/items/{id}"), &[("Authorization", auth)], "");
+        assert_eq!(code, 200, "{v}");
+        if v["status"] != "pending" {
+            return v;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("item {id} did not finish");
+}
+
+/// 1×1 PNG.
+const PNG: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+    0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63,
+    0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99, 0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44,
+    0xae, 0x42, 0x60, 0x82,
+];
+
+#[test]
+fn companion_saves_shares_and_serves_notes_read_only() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = rt.block_on(async {
+        let s = MockServer::start().await;
+        let uri = s.uri();
+        Mock::given(method("GET"))
+            .and(path("/status/123"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"code": 200, "message": "OK", "tweet": {
+                "url": "https://x.com/ann/status/123", "text": "Ein Bild vom See", "lang": "de", "created_timestamp": 1764841200,
+                "author": {"name": "Ann", "screen_name": "ann"},
+                "media": {"all": [{"type": "photo", "url": format!("{uri}/img/see.png"), "altText": "Der See"}]},
+                "quote": {"url": "https://x.com/bo/status/7", "text": "Zitierter Text", "author": {"name": "Bo", "screen_name": "bo"}}
+            }})))
+            .mount(&s)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/img/see.png"))
+            .respond_with(ResponseTemplate::new(200).insert_header("content-type", "image/png").set_body_bytes(PNG))
+            .mount(&s)
+            .await;
+        s
+    });
+    *x::FX_API.write() = Some(server.uri());
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _rx) = Core::start(AppPaths::in_dir(dir.path()), Arc::new(MemoryStore::default())).unwrap();
+    core.update_settings(|s| {
+        s.first_run_done = true;
+        s.roles.embeddings.provider = "none".into();
+        s.general.ui_language = Some(UiLanguage::De);
+        s.clip.port = 0;
+    });
+    core.start_clip_server();
+    let ClipServerStatus::Running { port } = core.clip_server_status() else { panic!("{:?}", core.clip_server_status()) };
+    let auth = format!("Bearer {}", core.clip_token());
+    let a = [("Authorization", auth.as_str()), ("Content-Type", "application/json")];
+    let month = chrono::Local::now().format("%Y/%m").to_string();
+
+    // Guards: token and ids.
+    assert_eq!(http(port, "GET", "/v1/notes", &[], "").0, 401);
+    assert_eq!(http(port, "POST", "/v1/share", &a, r#"{"id":"x","text":"a"}"#).0, 400);
+    assert_eq!(http(port, "POST", "/v1/share", &a, r#"{"id":"aaaaaaaa-0"}"#).0, 400);
+    assert_eq!(http(port, "GET", "/v1/items/aaaaaaaa-unknown", &a, "").0, 404);
+
+    // Shared text without a link becomes a note; resending the id doesn't make a second one.
+    let (code, v) = http(port, "POST", "/v1/share", &a, r#"{"id":"aaaaaaaa-1","text":"Einkaufsliste\nMilch und Brot"}"#);
+    assert_eq!((code, v["status"].as_str()), (202, Some("pending")), "{v}");
+    let item = wait_item(port, &auth, "aaaaaaaa-1");
+    assert_eq!((item["status"].as_str(), item["title"].as_str()), (Some("done"), Some("Einkaufsliste")), "{item}");
+    let rel = item["path"].as_str().unwrap().to_string();
+    assert!(rel.starts_with(&month) && rel.ends_with(" Einkaufsliste.md"), "{rel}");
+    let (code, again) = http(port, "POST", "/v1/share", &a, r#"{"id":"aaaaaaaa-1","text":"Einkaufsliste\nMilch und Brot"}"#);
+    assert_eq!((code, again["path"].as_str()), (200, Some(rel.as_str())));
+    let (code, note) = http(port, "GET", &format!("/v1/note?path={}", rel.replace(' ', "%20")), &a, "");
+    assert_eq!(code, 200, "{note}");
+    assert!(note["content"].as_str().unwrap().contains("Milch und Brot"));
+    assert_eq!(note["title"], "Einkaufsliste");
+
+    // A post on X with its image and the quoted post.
+    let (code, v) = http(port, "POST", "/v1/share", &a, r#"{"id":"aaaaaaaa-2","text":"Schau: https://x.com/ann/status/123?s=20"}"#);
+    assert_eq!(code, 202, "{v}");
+    let item = wait_item(port, &auth, "aaaaaaaa-2");
+    assert_eq!(item["status"], "done", "{item}");
+    assert_eq!(item["title"], "Ann: Ein Bild vom See");
+    let rel = item["path"].as_str().unwrap().to_string();
+    let text = std::fs::read_to_string(core.notes_dir().join(&rel)).unwrap();
+    assert!(text.contains("source_kind: x"), "{text}");
+    assert!(text.contains("*Ann (@ann) · "), "{text}");
+    assert!(text.contains("Ein Bild vom See\n"), "{text}");
+    assert!(text.contains("### Zitierter Beitrag [öffnen](https://x.com/bo/status/7)"), "{text}");
+    assert!(!text.contains("## Zusammenfassung"), "posts get no summary: {text}");
+    let img = text.lines().find_map(ln_notes::parse_image_line).expect("image line");
+    assert_eq!(img.0, "Der See");
+    assert!(img.1.starts_with("assets/") && img.1.ends_with(".png"), "{img:?}");
+    // The image as the phone loads it: relative to the note's folder.
+    let img_rel = format!("{month}/{}", img.1);
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(s, "GET /v1/file?path={img_rel} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nAuthorization: {auth}\r\n\r\n")
+        .unwrap();
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw).unwrap();
+    let head = String::from_utf8_lossy(&raw[..raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap()]).to_lowercase();
+    assert!(head.starts_with("http/1.1 200") && head.contains("content-type: image/png"), "{head}");
+    assert!(raw.ends_with(PNG));
+    // Only images inside the notes folder.
+    assert_eq!(http(port, "GET", &format!("/v1/file?path={}", rel.replace(' ', "%20")), &a, "").0, 404);
+    assert_eq!(http(port, "GET", "/v1/file?path=../../etc/passwd", &a, "").0, 404);
+    assert_eq!(http(port, "GET", "/v1/note?path=../settings.json", &a, "").0, 404);
+
+    // A page that can't be loaded is still kept as a link.
+    let (code, _) = http(port, "POST", "/v1/share", &a, r#"{"id":"aaaaaaaa-3","url":"http://127.0.0.1:9/nichts","title":"Später lesen"}"#);
+    assert_eq!(code, 202);
+    let item = wait_item(port, &auth, "aaaaaaaa-3");
+    assert_eq!((item["status"].as_str(), item["title"].as_str()), (Some("done"), Some("Später lesen")), "{item}");
+    let text = std::fs::read_to_string(core.notes_dir().join(item["path"].as_str().unwrap())).unwrap();
+    assert!(text.contains("<http://127.0.0.1:9/nichts>") && text.contains("> Inhalt nicht geladen:"), "{text}");
+
+    // The list: newest first, read-only; there is no way to change or delete a note.
+    let (code, list) = http(port, "GET", "/v1/notes?limit=10", &a, "");
+    assert_eq!(code, 200, "{list}");
+    let titles: Vec<&str> = list["notes"].as_array().unwrap().iter().filter_map(|n| n["title"].as_str()).collect();
+    assert!(titles.contains(&"Einkaufsliste") && titles.contains(&"Ann: Ein Bild vom See"), "{titles:?}");
+    assert!(list["notes"][0]["created"].as_str().is_some());
+    assert_eq!(http(port, "DELETE", "/v1/note?path=x.md", &a, "").0, 405);
+    assert_eq!(http(port, "POST", "/v1/note", &a, "{}").0, 405);
+
+    // Audio: checks first; a file that is no audio fails, and may then be sent again.
+    let audio = |id: &str, ctype: &str, body: &str| {
+        http(
+            port,
+            "POST",
+            &format!("/v1/audio?id={id}&recorded_at=2026-12-04T10:12:00%2B01:00"),
+            &[("Authorization", &auth), ("Content-Type", ctype)],
+            body,
+        )
+    };
+    assert_eq!(audio("bad", "audio/ogg", "x").0, 400);
+    assert_eq!(audio("aaaaaaaa-4", "text/html", "x").0, 400);
+    assert_eq!(audio("aaaaaaaa-4", "audio/ogg", "").0, 400);
+    assert_eq!(http(port, "GET", "/v1/items/aaaaaaaa-4", &a, "").0, 404, "a refused upload leaves nothing");
+    let (code, v) = audio("aaaaaaaa-5", "audio/ogg", "OggS but not really");
+    assert_eq!(code, 202, "{v}");
+    let item = wait_item(port, &auth, "aaaaaaaa-5");
+    assert_eq!(item["status"], "error", "{item}");
+    assert!(item["error"].as_str().unwrap().contains("ffmpeg") || item["error"].as_str().unwrap().contains("Tondatei"), "{item}");
+    let (code, v) = audio("aaaaaaaa-5", "audio/ogg", "OggS again");
+    assert_eq!((code, v["status"].as_str()), (202, Some("pending")), "a failed item starts again: {v}");
+    wait_item(port, &auth, "aaaaaaaa-5");
+    let uploads = core.companion_uploads_dir();
+    assert!(std::fs::read_dir(&uploads).map(|d| d.count()).unwrap_or(0) == 0, "uploads are deleted");
+
+    // Finished items survive a restart; the phone's resend is answered from them.
+    core.shutdown();
+    drop(core);
+    let (core, _rx) = Core::start(AppPaths::in_dir(dir.path()), Arc::new(MemoryStore::default())).unwrap();
+    assert_eq!(core.companion_item("aaaaaaaa-1").map(|i| i.status), Some(ClipStatus::Done));
+    assert_eq!(core.companion_item("aaaaaaaa-5").map(|i| i.status), Some(ClipStatus::Error));
+    core.shutdown();
+    *x::FX_API.write() = None;
 }

@@ -249,6 +249,10 @@ async fn clip_url(core: &Arc<Core>, args: &Value) -> Result<Value, String> {
         // The app fetches captions (or the audio) itself.
         req.kind = ClipKind::Youtube;
         req.text = None;
+    } else if crate::clip::x::status_id(&url).is_some() {
+        // The app loads the post and its images itself.
+        req.kind = ClipKind::Post;
+        req.text = None;
     } else if req.text.is_none() {
         if !(url.starts_with("https://") || url.starts_with("http://")) {
             return Err("url must be an http(s) URL".into());
@@ -312,7 +316,7 @@ pub(crate) struct FetchedPage {
     pub text: String,
 }
 
-async fn fetch_page(url: &str) -> Result<FetchedPage, String> {
+pub(crate) async fn fetch_page(url: &str) -> Result<FetchedPage, String> {
     let page = ln_ai::web::fetch_page(url, FETCH_LIMIT, FETCH_TIMEOUT).await?;
     if page.content_type.starts_with("text/") && !page.content_type.contains("html") {
         return Ok(FetchedPage { title: None, lang: None, text: page.body });

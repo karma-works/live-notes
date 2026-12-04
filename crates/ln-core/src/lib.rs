@@ -6,6 +6,7 @@ mod ask;
 mod categories;
 mod chatgpt;
 pub mod clip;
+pub mod companion;
 mod events;
 mod indexer;
 mod mcp;
@@ -94,6 +95,7 @@ pub struct Core {
     activities: Mutex<Vec<(PathBuf, recording::Activity)>>,
     /// Clip jobs, token and local endpoint (`docs/clip-api.md`).
     clip: clip::ClipState,
+    companion: companion::CompanionState,
 }
 
 /// Opens a URL in the user's default browser.
@@ -137,6 +139,7 @@ impl Core {
             asr: Mutex::new(None),
             activities: Mutex::new(Vec::new()),
             clip: Default::default(),
+            companion: Default::default(),
         });
         std::fs::create_dir_all(core.notes_dir())?;
         recording::recover(&core);

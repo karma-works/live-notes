@@ -31,8 +31,8 @@ claude mcp add --transport http --scope user live-notes http://127.0.0.1:47823/m
    Werkzeuge.
 
 Wird der Token in den Einstellungen neu erzeugt, den Eintrag mit `claude mcp remove live-notes`
-entfernen und neu anlegen. Ohne Secret Store ändert sich der Token bei jedem Start (die
-Einstellungen weisen darauf hin).
+entfernen und neu anlegen. Ohne Secret Store liegt der Token in `<data>/clip-token` (nur für den
+Nutzer lesbar).
 
 **Claude Desktop** bindet lokale Server über stdio ein; dafür vermittelt `mcp-remote`
 (`claude_desktop_config.json`):
@@ -53,7 +53,7 @@ lesbaren Grund zurück; jedes Ergebnis steht als JSON im Text und in `structured
 | `search_notes` | `query`, `limit` (1–50, Standard 10), `folder` | `results: [{path, title, snippet, in_notes_folder}]` – hybride Suche (FTS5 + Einbettungen) über `ln-index`, gruppiert nach Datei, wie die Suchleiste der App. Auch Dateien aus weiteren indexierten Ordnern; die haben `in_notes_folder: false` und absolute Pfade. |
 | `read_note` | `path` | `{path, title, content}` – die ganze Markdown-Datei samt Front Matter, höchstens 200 000 Zeichen (dann `truncated`). Nur `.md`-Dateien im Notizordner; `..` und Symlinks nach außen werden abgewiesen. |
 | `create_note` | `title`, `content`, `folder` | `{path, title}` – neue Datei `<folder>/<Titel>.md` mit Front Matter (`id`, `title`, `created`, `app`), `# Titel` und dem Inhalt. Überschreibt nie (`unique_path`), legt den Ordner an, `folder` darf weder absolut sein noch `..` oder versteckte Teile enthalten. |
-| `clip_url` | `url`, `title`, `text`, `lang`, `wait_seconds` (0–600, Standard 90) | `{job_id, status, stage?, path?, title?}` – wie die Extension (`Core::clip`): YouTube-URLs werden mit Untertiteln bzw. lokaler Transkription gespeichert, sonst eine Webseite. Ohne `text` lädt die App die Seite selbst (30 s, 8 MB, nur HTML/Text) und nimmt `<article>`, sonst `<main>`, sonst `<body>` ohne Navigation, Kopf- und Fußzeilen. Ist die Notiz nach `wait_seconds` nicht fertig, kommt `status: pending` mit `job_id`. Ein fehlgeschlagener Job ist ein Werkzeugfehler. |
+| `clip_url` | `url`, `title`, `text`, `lang`, `wait_seconds` (0–600, Standard 90) | `{job_id, status, stage?, path?, title?}` – wie die Extension (`Core::clip`): YouTube-URLs werden mit Untertiteln bzw. lokaler Transkription gespeichert, Beiträge auf X mit Text und Bildern (`docs/companion-api.md`), sonst eine Webseite. Ohne `text` lädt die App die Seite selbst (30 s, 8 MB, nur HTML/Text) und nimmt `<article>`, sonst `<main>`, sonst `<body>` ohne Navigation, Kopf- und Fußzeilen. Ist die Notiz nach `wait_seconds` nicht fertig, kommt `status: pending` mit `job_id`. Ein fehlgeschlagener Job ist ein Werkzeugfehler. |
 | `clip_status` | `job_id` | wie `clip_url`; Jobs liegen nur im Speicher und sind nach einem Neustart unbekannt. |
 
 ## Protokoll

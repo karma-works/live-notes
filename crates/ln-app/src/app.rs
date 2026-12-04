@@ -1362,6 +1362,9 @@ impl AppView {
     pub(crate) fn search_panel(&self) -> Option<Entity<SearchPanel>> {
         self.search.clone()
     }
+    pub(crate) fn settings_view(&self) -> Option<Entity<SettingsView>> {
+        self.settings.clone()
+    }
     /// Note list as shown in the sidebar: title and categories.
     pub(crate) fn note_list(&self) -> Vec<(String, Vec<String>)> {
         self.notes.iter().map(|n| (n.title.clone(), n.categories.clone())).collect()
