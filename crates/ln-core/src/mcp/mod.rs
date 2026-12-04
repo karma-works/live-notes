@@ -7,6 +7,8 @@
 
 mod tools;
 
+pub(crate) use tools::{fetch_page, resolve_note};
+
 #[cfg(test)]
 mod tests;
 

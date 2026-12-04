@@ -4291,6 +4291,7 @@ dependencies = [
  "ln-platform",
  "ln-types",
  "parking_lot",
+ "qrcode",
  "serde_json",
  "tracing",
  "tracing-subscriber",
@@ -4347,6 +4348,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "crossbeam-channel",
+ "form_urlencoded",
  "futures",
  "getrandom 0.3.4",
  "hound",
@@ -6265,6 +6267,12 @@ checksum = "7f6d64c71eb498fe9eae14ce4ec935c555749aef511cca85b5568910d6e48001"
 dependencies = [
  "bytemuck",
 ]
+
+[[package]]
+name = "qrcode"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
 
 [[package]]
 name = "quick-error"

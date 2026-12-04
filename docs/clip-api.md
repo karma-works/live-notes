@@ -17,10 +17,14 @@ eigentliche Logik liegt in `ln-core` (`Core::clip`), damit auch der MCP-Server u
   daher ist kein CORS nötig; `OPTIONS` beantwortet der Server trotzdem mit 204.
 - Abschaltbar in den Einstellungen (`clip.enabled`, Standard an).
 
+Die Android-App nutzt denselben Endpunkt über `tailscale serve` (Namen unter `.ts.net` gelten
+dafür als erlaubter `Host`) mit eigenen Pfaden: [companion-api.md](companion-api.md).
+Ohne Schlüsselbund liegt der Token in `<data>/clip-token` (Rechte 0600).
+
 ## Endpunkte
 
 ### `GET /v1/ping`
-`200 {"app":"live-notes","version":"1.x.y","api":1}` bei gültigem Token, sonst `401`.
+`200 {"app":"live-notes","version":"1.x.y","api":2}` (2 = mit Companion-API) bei gültigem Token, sonst `401`.
 
 ### `POST /v1/clip`
 ```json
@@ -87,7 +91,8 @@ Ergänzungen und Präzisierungen gegenüber dem Entwurf oben, so wie `ln-core` (
   gibt es zusätzlich `progress` (0…1). Jobs liegen nur im Speicher (die letzten 200 abgeschlossenen)
   und sind nach einem Neustart der App unbekannt (`404`).
 - **Token**: Secret-Store-Eintrag `clip-token` (Dienst `works.karma.livenotes`). Ohne Secret Store
-  gilt ein zufälliger Token nur bis zum Beenden; die Einstellungen weisen darauf hin.
+  liegt er in `<data>/clip-token` (Rechte 0600), damit ein Rechner ohne Schlüsselbund gekoppelt
+  bleibt. Geht auch das nicht, gilt er nur bis zum Beenden; die Einstellungen weisen darauf hin.
 - **Untertitel** ohne Transkript der Extension: `yt-dlp -J` liefert Titel, Kanal, Dauer,
   Beschreibung und die Spuren. Gewählt wird: Autoren-Untertitel in der Videosprache bzw.
   `transcript_lang`/`lang`/`en`/`de` → YouTubes Spracherkennung in Originalsprache (`*-orig`) →

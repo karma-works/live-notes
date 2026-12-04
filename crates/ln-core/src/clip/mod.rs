@@ -7,6 +7,7 @@
 mod captions;
 pub(crate) mod render;
 mod server;
+pub(crate) mod x;
 pub(crate) mod youtube;
 
 pub use captions::{CaptionCue, merge_cues, parse_json3, parse_vtt};
@@ -29,6 +30,8 @@ use std::time::Duration;
 pub enum ClipKind {
     Page,
     Youtube,
+    /// A post on X/Twitter (`clip::x`); page clips of a post link become this.
+    Post,
 }
 
 /// `POST /v1/clip` body.
@@ -103,7 +106,16 @@ impl ClipRequest {
         }
         self.lang = self.lang.as_deref().and_then(normalize_lang);
         let nonempty = |o: &Option<String>| o.as_deref().is_some_and(|s| !s.trim().is_empty());
+        // The page text of a post on X is mostly login prompts; the post is fetched instead.
+        if self.kind == ClipKind::Page && self.selection.is_none() && x::status_id(&self.url).is_some() {
+            self.kind = ClipKind::Post;
+        }
         match self.kind {
+            ClipKind::Post => {
+                if x::status_id(&self.url).is_none() {
+                    return Err("post clips need a link to a post on X".into());
+                }
+            }
             ClipKind::Page => {
                 if !nonempty(&self.text) && !nonempty(&self.selection) && !nonempty(&self.html) {
                     return Err("page clips need text, html or selection".into());
@@ -156,6 +168,10 @@ pub enum ClipStatus {
 #[serde(rename_all = "snake_case")]
 pub enum ClipStage {
     Queued,
+    /// Loading a post or page.
+    Fetching,
+    /// Converting uploaded audio (ffmpeg).
+    Converting,
     FetchingTranscript,
     DownloadingAudio,
     /// Local transcription waits until a running recording has stopped.
@@ -198,6 +214,23 @@ pub(crate) struct ClipState {
     core: Mutex<Option<Weak<Core>>>,
 }
 
+/// Writes a file only the user can read.
+fn write_private(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let mut f = o.open(path)?;
+    #[cfg(unix)]
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    f.write_all(contents.as_bytes())?;
+    f.sync_all()
+}
+
 /// 32 random bytes, hex.
 fn new_token() -> String {
     let mut b = [0u8; 32];
@@ -222,24 +255,48 @@ impl Core {
         if let Some((t, _)) = g.as_ref() {
             return t.clone();
         }
-        let stored = self.secrets.get(TOKEN_KEY).filter(|t| t.len() >= 32);
+        let stored = self.secrets.get(TOKEN_KEY).filter(|t| t.len() >= 32).or_else(|| self.token_file_read());
         let entry = match stored {
             Some(t) => (t, true),
             None => {
                 let t = new_token();
-                let ok = match self.secrets.set(TOKEN_KEY, &t) {
-                    Ok(()) => true,
-                    Err(e) => {
-                        tracing::warn!("clip: token not stored, valid until the app quits: {e}");
-                        false
-                    }
-                };
+                let ok = self.store_token(&t);
                 (t, ok)
             }
         };
         let t = entry.0.clone();
         *g = Some(entry);
         t
+    }
+
+    /// The token file used when there is no secret store (a headless computer without a
+    /// keyring, where the phone must keep working after restarts). Readable only by the user.
+    fn token_file(&self) -> PathBuf {
+        self.paths.data_dir.join(TOKEN_KEY)
+    }
+
+    fn token_file_read(&self) -> Option<String> {
+        std::fs::read_to_string(self.token_file()).ok().map(|t| t.trim().to_string()).filter(|t| t.len() >= 32)
+    }
+
+    /// Stores the token in the secret store, else in the token file. False if neither works.
+    fn store_token(&self, t: &str) -> bool {
+        match self.secrets.set(TOKEN_KEY, t) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(self.token_file());
+                true
+            }
+            Err(e) => {
+                tracing::warn!("clip: no secret store ({e}), keeping the token in {}", self.token_file().display());
+                match write_private(&self.token_file(), t) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        tracing::warn!("clip: token not stored, valid until the app quits: {e}");
+                        false
+                    }
+                }
+            }
+        }
     }
 
     /// False when the secret store is unavailable: the token then changes on every start.
@@ -251,13 +308,7 @@ impl Core {
     /// Replaces the token; the extension needs the new one.
     pub fn regenerate_clip_token(&self) -> String {
         let t = new_token();
-        let ok = match self.secrets.set(TOKEN_KEY, &t) {
-            Ok(()) => true,
-            Err(e) => {
-                tracing::warn!("clip: new token not stored: {e}");
-                false
-            }
-        };
+        let ok = self.store_token(&t);
         *self.clip.token.write() = Some((t.clone(), ok));
         self.emit(CoreEvent::SettingsChanged);
         t
@@ -410,6 +461,7 @@ impl Core {
         let created = Local::now().fixed_offset();
         let summary_lang = self.settings().languages.summary_language.map(|l| l.to_string());
         let (note, title) = match req.kind {
+            ClipKind::Post => self.clip_post(&req, created, ui, stage)?,
             ClipKind::Page => {
                 let (content, selection) = match req.selection.as_deref().filter(|s| !s.trim().is_empty()) {
                     Some(s) => (s.to_string(), true),
@@ -515,6 +567,75 @@ impl Core {
         Ok((path, title))
     }
 
+    /// A post on X with its images; the images go into the `assets/` folder next to the note.
+    fn clip_post(
+        &self,
+        req: &ClipRequest,
+        created: chrono::DateTime<chrono::FixedOffset>,
+        ui: ln_types::UiLanguage,
+        stage: &dyn Fn(ClipStage, Option<f32>),
+    ) -> Result<(String, String), String> {
+        let id = x::status_id(&req.url).ok_or_else(|| "not a post on X".to_string())?;
+        stage(ClipStage::Fetching, None);
+        let post = x::fetch(self.runtime(), &req.url, &id)
+            .map_err(|e| format!("{} ({e})", tr(ui, "Der Beitrag konnte nicht von X geladen werden.", "Couldn't load the post from X.")))?;
+        // The folder the note will be written to (`YYYY/MM`), so image links are relative to it.
+        let dir = self
+            .notes_dir()
+            .join(recording_file_name(&created, Some("x"), ui))
+            .parent()
+            .map(Into::into)
+            .unwrap_or_else(|| self.notes_dir());
+        let mut budget = x::MAX_IMAGES;
+        let block = self.post_block(&post, &dir, &mut budget);
+        let title = req.title.clone().filter(|t| !t.starts_with("http")).unwrap_or_else(|| x::title(&post));
+        let n = render::ClipNote {
+            kind: ClipKind::Post,
+            url: post.url.clone(),
+            title: title.clone(),
+            site_name: None,
+            byline: None,
+            channel: None,
+            duration_ms: None,
+            lang: post.lang.as_deref().and_then(normalize_lang),
+            created,
+            summary: Err(String::new()),
+            body: render::Body::Post(block),
+        };
+        Ok((render::render(&n, ui), title))
+    }
+
+    fn post_block(&self, p: &x::Post, dir: &std::path::Path, budget: &mut usize) -> render::PostBlock {
+        let mut images = Vec::new();
+        for img in &p.images {
+            if *budget == 0 {
+                break;
+            }
+            *budget -= 1;
+            match self.runtime().block_on(ln_ai::web::fetch_bytes(&img.url, x::IMAGE_LIMIT, Duration::from_secs(30))) {
+                Ok(d) if d.content_type.is_empty() || d.content_type.starts_with("image/") || d.content_type.contains("octet-stream") => {
+                    match ln_notes::store_asset(dir, &d.bytes, &x::image_ext(&d.content_type, &img.url)) {
+                        Ok(rel) => images.push((img.alt.clone(), rel)),
+                        Err(e) => tracing::warn!("clip: storing an image of {}: {e}", p.url),
+                    }
+                }
+                Ok(d) => tracing::warn!("clip: {} is not an image ({})", img.url, d.content_type),
+                Err(e) => tracing::warn!("clip: image of {}: {e}", p.url),
+            }
+        }
+        let posted = p.posted.and_then(|t| chrono::DateTime::from_timestamp(t, 0)).map(|t| t.with_timezone(&Local).fixed_offset());
+        render::PostBlock {
+            author: p.author.clone(),
+            handle: p.handle.clone(),
+            posted,
+            text: p.text.clone(),
+            images,
+            video: p.has_video.then(|| p.url.clone()),
+            quote: p.quote.as_ref().map(|q| Box::new(self.post_block(q, dir, budget))),
+            url: p.url.clone(),
+        }
+    }
+
     /// Summary with the summary model. Long content is read in parts first. `Err` carries the
     /// reason shown in the note instead of a summary.
     pub(crate) fn clip_summary(
@@ -607,6 +728,20 @@ impl Core {
         lang: Option<&str>,
         stage: &dyn Fn(ClipStage, Option<f32>),
     ) -> Result<(Vec<CaptionCue>, String, Option<String>), String> {
+        let (segments, name, detected) = self.transcribe_wav_segments(wav, lang, ln_types::Channel::Others, stage)?;
+        let cues = segments.into_iter().map(|s| CaptionCue { start_ms: s.start_ms, dur_ms: s.duration_ms(), text: s.text }).collect();
+        Ok((cues, name, detected))
+    }
+
+    /// Like [`Self::transcribe_wav`], but returns the transcript segments of `channel` (for a
+    /// note in the recording format).
+    pub(crate) fn transcribe_wav_segments(
+        self: &Arc<Self>,
+        wav: &std::path::Path,
+        lang: Option<&str>,
+        channel: ln_types::Channel,
+        stage: &dyn Fn(ClipStage, Option<f32>),
+    ) -> Result<(Vec<ln_types::Segment>, String, Option<String>), String> {
         while self.recording_active() {
             stage(ClipStage::WaitingForRecording, None);
             std::thread::sleep(Duration::from_secs(2));
@@ -632,7 +767,7 @@ impl Core {
                 Box::new(ln_asr::EnergyVad::default())
             }
         };
-        let mut seg = ln_asr::ChannelSegmenter::new(ln_types::Channel::Others, vad);
+        let mut seg = ln_asr::ChannelSegmenter::new(channel, vad);
         let fixed = lang.map(Lang::new);
         let mut pending: Vec<ln_asr::PendingSegment> = Vec::new();
         let mut segments: Vec<ln_types::Segment> = Vec::new();
@@ -696,8 +831,7 @@ impl Core {
             *by_lang.entry(s.lang.to_string()).or_default() += s.duration_ms();
         }
         let detected = by_lang.into_iter().max_by_key(|x| x.1).map(|x| x.0);
-        let cues = segments.into_iter().map(|s| CaptionCue { start_ms: s.start_ms, dur_ms: s.duration_ms(), text: s.text }).collect();
-        Ok((cues, name, detected))
+        Ok((segments, name, detected))
     }
 }
 

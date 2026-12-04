@@ -7,7 +7,9 @@ Markdown-Notizen schreiben, lokale Ordner durchsuchen und Fragen an das eigene W
 
 Transkription und Suche laufen lokal (Whisper, EmbeddingGemma, SQLite). Der Assistent nutzt ein
 günstiges, multimodales Modell (Standard: Gemma 4 über OpenRouter), austauschbar über jede
-OpenAI-kompatible API (OpenRouter, LiteLLM-Proxy, Ollama, lokales Gemma). Audio wird nie gespeichert.
+OpenAI-kompatible API (OpenRouter, LiteLLM-Proxy, Ollama, lokales Gemma). Aufnahmen am Rechner werden
+nicht gespeichert. Aufnahmen der Android-App liegen nur bis zur Transkription als Datei vor und werden
+danach gelöscht, auf dem Handy erst, wenn der Rechner die fertige Notiz bestätigt hat.
 
 Mit **Gedanken ordnen** lassen sich frei gesprochene Ideen über das Mikrofon in ein zusammenhängendes
 Dokument überführen, etwa eine Anforderungsspezifikation. Verwandte Aussagen werden gruppiert,
@@ -99,11 +101,30 @@ transkribiert die Tonspur lokal mit Whisper. Die App nimmt dafür nur lokale Anf
 Bilder lassen sich per Drag & Drop oder Einfügen in eine Notiz übernehmen. Sie landen unter
 `assets/` neben der Notiz und werden in der Leseansicht angezeigt.
 
+## Android-App
+
+Die Android-App in [`android/`](android/README.md) nimmt unterwegs im Raum auf, auch bei gesperrtem
+Bildschirm, und erscheint im Teilen-Menü von Browser, X, YouTube und anderen Apps. Aufnahmen werden
+hier transkribiert (und zusammengefasst, wenn eingeschaltet), Beiträge von X mit Text, Autor,
+zitiertem Beitrag und Bildern gespeichert, Webseiten wie bei der Erweiterung. Ist der Rechner nicht
+erreichbar, wartet alles auf dem Handy und wird später übertragen. Die Notizen des Rechners lassen
+sich auf dem Handy lesen, aber nicht ändern.
+
+Die Verbindung läuft über Tailscale. Einmalig auf dem Rechner mit Live Notes:
+
+```bash
+tailscale serve --bg 47823
+```
+
+Danach unter Einstellungen → Handy „Handy koppeln“ wählen und den QR-Code mit der Kamera des Handys
+scannen. Ohne Fenster (z. B. per SSH) zeigt `live-notes --pair` denselben Code im Terminal.
+Für die Tonumwandlung braucht der Rechner `ffmpeg`. Schnittstelle: [docs/companion-api.md](docs/companion-api.md).
+
 ## Claude Code und andere MCP-Clients
 
 Derselbe lokale Endpunkt ist unter `/mcp` ein MCP-Server (Streamable HTTP). Claude Code kann damit
-Notizen suchen (`search_notes`), lesen (`read_note`), anlegen (`create_note`) und Webseiten oder
-YouTube-Videos als Notiz speichern (`clip_url`, `clip_status`). Die App muss laufen; den Token gibt
+Notizen suchen (`search_notes`), lesen (`read_note`), anlegen (`create_note`) und Webseiten,
+YouTube-Videos oder Beiträge von X als Notiz speichern (`clip_url`, `clip_status`). Die App muss laufen; den Token gibt
 es unter Einstellungen → Browser-Erweiterung:
 
 ```bash
@@ -134,5 +155,5 @@ veröffentlicht von `.github/workflows/pages.yml`.
 
 - [Spezifikation](docs/SPEC.md) · [Status](docs/STATUS.md)
 - [Analyse von Google AI Edge Foresight](docs/foresight-analyse.md)
-- [Clip-API](docs/clip-api.md) · [MCP-Server](docs/mcp.md)
+- [Clip-API](docs/clip-api.md) · [MCP-Server](docs/mcp.md) · [Companion-API (Android)](docs/companion-api.md)
 - [ADR-0001: UI-Framework](docs/adr/ADR-0001-ui-framework.md) · [ADR-0002: Modellanbindung](docs/adr/ADR-0002-modellanbindung.md)

@@ -20,6 +20,21 @@ pub(crate) enum Body {
         /// Where the transcript comes from when the app made it (`youtube/captions`, `local/whisper-…`).
         transcriber: Option<String>,
     },
+    /// A post on X: text and images, then the quoted post. Images are paths relative to the
+    /// note (`assets/…`), in the order of [`PostBlock::images`].
+    Post(PostBlock),
+}
+
+pub(crate) struct PostBlock {
+    pub author: Option<String>,
+    pub handle: Option<String>,
+    pub posted: Option<DateTime<FixedOffset>>,
+    pub text: String,
+    pub images: Vec<(String, String)>,
+    /// Link to the post when it has a video (only its preview image is saved).
+    pub video: Option<String>,
+    pub quote: Option<Box<PostBlock>>,
+    pub url: String,
 }
 
 pub(crate) struct ClipNote {
@@ -80,17 +95,19 @@ pub(crate) fn render(n: &ClipNote, ui: UiLanguage) -> String {
         source_kind: Some(match n.kind {
             ClipKind::Page => "page".into(),
             ClipKind::Youtube => "youtube".into(),
+            ClipKind::Post => "x".into(),
         }),
         channel: n.channel.clone(),
         // Where the note was found, shown as `#Web #example.com` / `#YouTube` in the header line.
         labels: match n.kind {
             ClipKind::Page => vec!["Web".into(), host(&n.url)],
             ClipKind::Youtube => vec!["YouTube".into()],
+            ClipKind::Post => vec!["X".into()],
         },
         languages: n.lang.iter().map(Lang::new).collect(),
         transcription: match &n.body {
             Body::Video { transcriber, .. } => transcriber.clone(),
-            Body::Page { .. } => None,
+            Body::Page { .. } | Body::Post(_) => None,
         },
         app: Some(format!("live-notes/{}", env!("CARGO_PKG_VERSION"))),
         ..Default::default()
@@ -99,6 +116,7 @@ pub(crate) fn render(n: &ClipNote, ui: UiLanguage) -> String {
     let mut meta = vec![match n.kind {
         ClipKind::Page => format!("[{}]({})", link_text(&host(&n.url)), link_url(&n.url)),
         ClipKind::Youtube => format!("[YouTube]({})", link_url(&n.url)),
+        ClipKind::Post => format!("[X]({})", link_url(&n.url)),
     }];
     meta.extend(n.site_name.as_deref().map(one_line));
     meta.extend(n.channel.as_deref().map(one_line));
@@ -123,11 +141,14 @@ pub(crate) fn render(n: &ClipNote, ui: UiLanguage) -> String {
         }
         Err(reason) => format!("> **{}** {}\n", tr(ui, "Keine Zusammenfassung:", "No summary:"), one_line(reason)),
     };
-    note.sections.push(Section {
-        kind: SectionKind::Summary,
-        heading: format!("## {}", headings(&SectionKind::Summary, ui)),
-        body: summary_body,
-    });
+    // A post is short enough to read itself.
+    if !matches!(n.body, Body::Post(_)) {
+        note.sections.push(Section {
+            kind: SectionKind::Summary,
+            heading: format!("## {}", headings(&SectionKind::Summary, ui)),
+            body: summary_body,
+        });
+    }
 
     match &n.body {
         Body::Page { text, selection } => {
@@ -136,6 +157,13 @@ pub(crate) fn render(n: &ClipNote, ui: UiLanguage) -> String {
                 kind: SectionKind::Other("source".into()),
                 heading: format!("## {heading}"),
                 body: format!("{}\n", escape(text.trim())),
+            });
+        }
+        Body::Post(p) => {
+            note.sections.push(Section {
+                kind: SectionKind::Other("source".into()),
+                heading: format!("## {}", tr(ui, "Beitrag", "Post")),
+                body: post_body(p, ui),
             });
         }
         Body::Video { video_id, lines, .. } => {
@@ -164,6 +192,51 @@ pub(crate) fn render(n: &ClipNote, ui: UiLanguage) -> String {
         }
     }
     note.render()
+}
+
+/// Who wrote a post and when: `Ann (@ann) · 26.10.2022 20:45`.
+fn post_byline(p: &PostBlock) -> String {
+    let mut who = match (&p.author, &p.handle) {
+        (Some(a), Some(h)) => format!("{} (@{})", one_line(a), one_line(h)),
+        (Some(a), None) => one_line(a),
+        (None, Some(h)) => format!("@{}", one_line(h)),
+        (None, None) => String::new(),
+    };
+    if let Some(t) = p.posted {
+        if !who.is_empty() {
+            who.push_str(" · ");
+        }
+        who.push_str(&t.format("%d.%m.%Y %H:%M").to_string());
+    }
+    who
+}
+
+/// Text, images (each on its own line, so the reading view shows them) and the quoted post.
+fn post_body(p: &PostBlock, ui: UiLanguage) -> String {
+    let mut b = String::new();
+    let by = post_byline(p);
+    if !by.is_empty() {
+        b.push_str(&format!("*{by}*\n\n"));
+    }
+    if !p.text.trim().is_empty() {
+        b.push_str(&format!("{}\n", escape(p.text.trim())));
+    }
+    for (alt, path) in &p.images {
+        b.push_str(&format!("\n{}\n", ln_notes::image_markdown(&one_line(alt), path)));
+    }
+    if let Some(v) = &p.video {
+        b.push_str(&format!("\n[{}]({})\n", tr(ui, "Video auf X ansehen", "Watch the video on X"), link_url(v)));
+    }
+    if let Some(q) = &p.quote {
+        b.push_str(&format!(
+            "\n### {} [{}]({})\n\n",
+            tr(ui, "Zitierter Beitrag", "Quoted post"),
+            tr(ui, "öffnen", "open"),
+            link_url(&q.url)
+        ));
+        b.push_str(&post_body(q, ui));
+    }
+    b
 }
 
 /// A transcript label must not contain the characters the line format uses.

@@ -204,6 +204,29 @@ pub fn run(core: Arc<Core>, handle: AnyWindowHandle, view: Entity<AppView>, cx: 
         dispatch(cx, handle, crate::OpenSettings);
         wait(cx, 800).await;
         tall_shot(cx, handle, &view, &dir, "07d-settings-categories").await;
+        // Pairing the phone: the section asks for one click, then shows the QR code.
+        let settings = view.read_with(cx, |v, _| v.settings_view());
+        r.check("phone_section_in_settings", settings.is_some(), "");
+        if let Some(sv) = settings {
+            let link = ln_core::companion::pair_link("https://minix.tail0000.ts.net", &core.clip_token());
+            cx.update(|cx| {
+                sv.update(cx, |s, cx| {
+                    s.show_pairing(ln_core::companion::Pairing::Ready { link, url: "https://minix.tail0000.ts.net".into() }, cx)
+                })
+            });
+            wait(cx, 300).await;
+            wait(cx, 1500).await;
+            shot(cx, handle, &dir, "07e-settings-phone");
+            cx.update(|cx| {
+                sv.update(cx, |s, cx| {
+                    s.show_pairing(ln_core::companion::Pairing::NotServed { command: "tailscale serve --bg 47823".into() }, cx)
+                })
+            });
+            wait(cx, 300).await;
+            wait(cx, 1500).await;
+            shot(cx, handle, &dir, "07f-settings-phone-serve");
+            cx.update(|cx| sv.update(cx, |s, cx| s.end_tour_pairing(cx)));
+        }
         let manual = notes.join("Projekte/Angebot Shenzhen.md");
         let _ = cx.update_window(handle, |_, window, cx| view.update(cx, |v, cx| v.open_note(manual.clone(), window, cx)));
         wait(cx, 800).await;

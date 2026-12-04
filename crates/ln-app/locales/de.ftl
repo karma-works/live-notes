@@ -256,4 +256,16 @@ clip-copy = Kopieren
 clip-copied = Token in die Zwischenablage kopiert
 clip-regenerate = Neu erzeugen
 clip-regenerated = Neuer Token erzeugt. Trage ihn in der Erweiterung ein.
-clip-token-not-stored = Kein Schlüsselbund verfügbar: Der Token gilt nur bis zum Beenden der App.
+clip-token-not-stored = Der Token konnte weder im Schlüsselbund noch in einer Datei gespeichert werden: Er gilt nur bis zum Beenden der App.
+
+# Handy (docs/companion-api.md)
+phone-section = Handy
+phone-hint = Mit der Android-App „Live Notes“ nimmst du unterwegs auf und teilst Links, etwa von X. Die Notizen entstehen hier; auf dem Handy kannst du sie lesen. Die Verbindung läuft über dein Tailnet.
+phone-pair = Handy koppeln
+phone-retry = Erneut prüfen
+phone-endpoint-off = Schalte oben „Anfragen der Browser-Erweiterung annehmen“ ein. Das Handy nutzt denselben Zugang.
+phone-no-tailscale = Tailscale läuft auf diesem Rechner nicht. Installiere Tailscale, melde dich an und prüfe dann erneut.
+phone-serve = Gib Live Notes einmalig im Tailnet frei. Führe dazu im Terminal aus:
+phone-command-copied = Befehl kopiert
+phone-scan = Scanne den Code mit der Kamera des Handys. Die App übernimmt Adresse und Token.
+phone-done = Fertig
