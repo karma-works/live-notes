@@ -28,6 +28,8 @@ Lizenz: [Apache-2.0](LICENSE). Plattform: macOS 14.2+ auf Apple Silicon und Linu
 
 ## Schnellstart
 
+### macOS
+
 ```bash
 brew install llama.cpp        # llama-server für EmbeddingGemma und lokales Gemma
 cargo run --release -p ln-app
@@ -52,7 +54,14 @@ makepkg -si
 Den x86_64-Paketbuild gibt es zudem als `live-notes-arch-x86_64` in den CI-Artefakten.
 
 Eine laufende PipeWire-/WirePlumber-Sitzung stellt Mikrofon und Systemton bereit. Für lokale
-semantische Suche und lokale KI-Modelle muss `llama-server` aus llama.cpp im `PATH` liegen.
+semantische Suche und lokale KI-Modelle installierst du unter Arch Linux/Omarchy (x86_64)
+`llama-server` mit `sudo pacman -S llama-cpp`. Für andere Linux-Distributionen gibt es
+[offizielle llama.cpp-Releases](https://github.com/ggml-org/llama.cpp/releases) und eine
+[Build-Anleitung](https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md).
+Live Notes startet den Server bei Bedarf. Starte die App nach der Installation neu.
+Liegt `llama-server` außerhalb des `PATH`, kannst du seinen absoluten Pfad beim Start
+über `LN_LLAMA_SERVER` angeben.
+
 API-Schlüssel benötigen einen Secret-Service-Anbieter wie GNOME Keyring oder KWallet.
 Für OCR lassen sich zusätzliche Tesseract-Sprachpakete wie `tesseract-data-deu` installieren.
 

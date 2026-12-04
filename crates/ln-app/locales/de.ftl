@@ -119,6 +119,7 @@ setup-key-action = Schlüssel eintragen
 setup-mic = Mikrofon ist nicht erlaubt.
 setup-model = Das Transkriptionsmodell wird noch geladen.
 setup-llama = Für die Bedeutungssuche fehlt llama-server: brew install llama.cpp
+setup-llama-linux = Für die Bedeutungssuche fehlt llama-server. Installiere llama.cpp für deine Linux-Distribution. Unter Arch Linux und Omarchy lautet der Befehl „sudo pacman -S llama-cpp“.
 open-system-settings = Systemeinstellungen öffnen
 mic-denied-title = Mikrofon nicht erlaubt
 mic-denied-body = Erlaube Live Notes den Zugriff unter Datenschutz & Sicherheit → Mikrofon und starte die Aufnahme erneut.

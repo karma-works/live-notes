@@ -119,6 +119,7 @@ setup-key-action = Add key
 setup-mic = Microphone access is not allowed.
 setup-model = The transcription model is still downloading.
 setup-llama = Meaning-based search needs llama-server: brew install llama.cpp
+setup-llama-linux = Meaning-based search needs llama-server. Install llama.cpp for your Linux distribution. On Arch Linux and Omarchy, run “sudo pacman -S llama-cpp”.
 open-system-settings = Open System Settings
 mic-denied-title = Microphone not allowed
 mic-denied-body = Allow Live Notes under Privacy & Security → Microphone, then start the recording again.
