@@ -184,7 +184,7 @@ fn match_watched_root(p: &Path, roots: &[(i64, PathBuf, bool, Vec<String>)]) -> 
     if let Some((id, ..)) = roots.iter().find(|r| p.starts_with(&r.1)) {
         return Some((*id, p.to_path_buf()));
     }
-    let real_p = p.canonicalize().ok();
+    let real_p = canonicalize_allow_missing(p);
     for (id, root, ..) in roots {
         let Ok(real_root) = root.canonicalize() else { continue };
         if let Ok(rel) = p.strip_prefix(&real_root) {
@@ -195,6 +195,28 @@ fn match_watched_root(p: &Path, roots: &[(i64, PathBuf, bool, Vec<String>)]) -> 
         {
             return Some((*id, root.join(rel)));
         }
+    }
+    None
+}
+
+/// Canonicalizes `p`, falling back to its deepest existing ancestor when `p` was just deleted.
+fn canonicalize_allow_missing(p: &Path) -> Option<PathBuf> {
+    if let Ok(real) = p.canonicalize() {
+        return Some(real);
+    }
+    let mut cur = p;
+    let mut tail = Vec::new();
+    while let Some(parent) = cur.parent() {
+        if let Some(name) = cur.file_name() {
+            tail.push(name);
+        }
+        if let Ok(mut base) = parent.canonicalize() {
+            for part in tail.into_iter().rev() {
+                base.push(part);
+            }
+            return Some(base);
+        }
+        cur = parent;
     }
     None
 }
