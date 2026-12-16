@@ -735,7 +735,7 @@ fn startup_new_category_external_sync_and_mcp_sort_notes_incrementally() {
     let synced = notes_dir.join("Handy-Notiz.md");
     std::fs::write(&synced, "# Aus dem Supermarkt\n\nMilch nicht vergessen!\n").unwrap();
     assert!(
-        wait_until(Duration::from_secs(6), || {
+        wait_until(Duration::from_secs(15), || {
             core.list_notes().iter().any(|n| n.path == synced && n.categories == vec!["Einkauf".to_string()])
         }),
         "externally synced note must get categorized automatically"

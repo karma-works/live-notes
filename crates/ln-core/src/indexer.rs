@@ -134,19 +134,19 @@ fn run(weak: Weak<Core>, rx: Receiver<Cmd>) {
         if !pending.is_empty() && last_event.elapsed() > Duration::from_millis(800) {
             let notes_dir = core.notes_dir();
             let mut notes_touched = false;
-            for p in pending.drain() {
+            for raw in pending.drain() {
+                let Some((id, p)) = match_watched_root(&raw, &roots.list) else { continue };
                 if p.starts_with(&notes_dir) && p.extension().is_some_and(|e| e == "md") {
                     notes_touched = true;
                     core.emit(CoreEvent::NoteFileChanged(p.clone()));
                 }
-                let Some((id, ..)) = roots.list.iter().find(|r| p.starts_with(&r.1)) else { continue };
                 // Images of notes are not indexed (the scan skips them as well).
                 if ln_ingest::in_note_assets(&notes_dir, &p) {
                     continue;
                 }
                 if p.is_file() {
                     if let Some(f) = scanned(&p) {
-                        let _ = index_one(&core, *id, &f);
+                        let _ = index_one(&core, id, &f);
                     }
                 } else if !p.exists() {
                     let _ = core.index.lock().remove_file(&p);
@@ -176,6 +176,27 @@ fn run(weak: Weak<Core>, rx: Receiver<Cmd>) {
 /// Stops long work when a new command arrives.
 fn rx_peek(rx: &Receiver<Cmd>) -> impl Fn() -> bool + '_ {
     move || !rx.is_empty()
+}
+
+/// Maps a watcher event path back to its configured root. On macOS, FSEvents reports canonical
+/// paths (`/private/var/…`) even when the watched folder uses a symlink (`/var/…`).
+fn match_watched_root(p: &Path, roots: &[(i64, PathBuf, bool, Vec<String>)]) -> Option<(i64, PathBuf)> {
+    if let Some((id, ..)) = roots.iter().find(|r| p.starts_with(&r.1)) {
+        return Some((*id, p.to_path_buf()));
+    }
+    let real_p = p.canonicalize().ok();
+    for (id, root, ..) in roots {
+        let Ok(real_root) = root.canonicalize() else { continue };
+        if let Ok(rel) = p.strip_prefix(&real_root) {
+            return Some((*id, root.join(rel)));
+        }
+        if let Some(rp) = &real_p
+            && let Ok(rel) = rp.strip_prefix(&real_root)
+        {
+            return Some((*id, root.join(rel)));
+        }
+    }
+    None
 }
 
 fn sources(core: &Arc<Core>) -> Roots {
@@ -360,4 +381,28 @@ fn embed_one_by_one(core: &Arc<Core>, texts: &[String]) -> Option<Vec<Vec<f32>>>
         }
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_canonical_watcher_paths_back_to_symlinked_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("private_notes");
+        let link = dir.path().join("notes");
+        std::fs::create_dir_all(&real).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let file_real = real.join("2026/Handy.md");
+        std::fs::create_dir_all(file_real.parent().unwrap()).unwrap();
+        std::fs::write(&file_real, "# Handy\n").unwrap();
+
+        let roots = vec![(7, link.clone(), true, vec![])];
+        assert_eq!(match_watched_root(&file_real, &roots), Some((7, link.join("2026/Handy.md"))));
+        // Removed files do not exist anymore; prefix stripping on `real` still maps them back.
+        let deleted_real = real.join("2026/Deleted.md");
+        assert_eq!(match_watched_root(&deleted_real, &roots), Some((7, link.join("2026/Deleted.md"))));
+    }
 }
