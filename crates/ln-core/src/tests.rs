@@ -612,3 +612,204 @@ fn images_are_stored_once_and_follow_moved_notes() {
     assert_eq!(core.list_notes().len(), 1);
     core.shutdown();
 }
+
+fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    while std::time::Instant::now() < deadline {
+        if pred() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    pred()
+}
+
+#[test]
+fn startup_new_category_external_sync_and_mcp_sort_notes_incrementally() {
+    use ln_types::{Category, TagColor};
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = rt.block_on(async {
+        let s = MockServer::start().await;
+        // Dynamic decision mock: inspects the state + question instructions so we can assert
+        // exact incremental behaviour across startup, restarts, new categories, watcher & MCP.
+        Mock::given(method("POST"))
+            .and(path("/alpha/decisions"))
+            .respond_with(|req: &wiremock::Request| {
+                let b: serde_json::Value = req.body_json().unwrap();
+                let state = b["state"].as_str().unwrap_or("");
+                let qs = b["questions"].as_object().unwrap();
+                let mut answers = serde_json::Map::new();
+                for (k, q) in qs {
+                    let instr = q["instructions"].as_str().unwrap_or("");
+                    let p = if (instr.contains("\"Chinesisch-Kurs\"") && state.contains("声调"))
+                        || (instr.contains("\"Einkauf\"") && state.contains("Milch"))
+                        || (instr.contains("\"Rezepte\"") && state.contains("Nudeln"))
+                    {
+                        0.91
+                    } else {
+                        0.04
+                    };
+                    answers.insert(k.clone(), json!({"type": "noul", "noul": p}));
+                }
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "answers": answers,
+                    "usage": {"input_tokens": 50, "output_tokens": 0, "cost": 0.000002}
+                }))
+            })
+            .mount(&s)
+            .await;
+        s
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::in_dir(dir.path());
+    paths.ensure().unwrap();
+    let notes_dir = paths.default_notes_dir.clone();
+    std::fs::create_dir_all(&notes_dir).unwrap();
+
+    // 1. Existing notes already present before first open / import.
+    let n_chinese = notes_dir.join("Lektion 1.md");
+    let n_milk = notes_dir.join("Liste.md");
+    std::fs::write(&n_chinese, "# Lektion 1\n\n- 声调 üben und Nudeln kochen\n").unwrap();
+    std::fs::write(&n_milk, "# Liste\n\n- Milch und Brot besorgen\n").unwrap();
+
+    let mut initial = ln_types::Settings { first_run_done: true, ..Default::default() };
+    for p in initial.providers.iter_mut() {
+        if p.id == "openrouter" {
+            p.base_url = server.uri();
+        }
+    }
+    initial.categories.list = vec![Category { name: "Chinesisch-Kurs".into(), color: TagColor::Red, hint: String::new() }];
+    initial.save(&paths.settings_file()).unwrap();
+
+    let secrets = Arc::new(MemoryStore::default());
+    secrets.set("openrouter", "test-key").unwrap();
+
+    let (core, _rx) = Core::start(paths.clone(), secrets.clone()).unwrap();
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let notes = core.list_notes();
+            notes.iter().any(|n| n.path == n_chinese && n.categories == vec!["Chinesisch-Kurs".to_string()])
+                && core.index.lock().note_category_checks(&n_milk).unwrap().contains_key("Chinesisch-Kurs")
+        }),
+        "existing notes must be classified automatically on startup"
+    );
+    // Unmatched note stays clean plain Markdown without empty front matter.
+    assert!(std::fs::read_to_string(&n_milk).unwrap().starts_with("# Liste\n"));
+    let calls_after_start = rt.block_on(server.received_requests()).unwrap().len();
+    assert_eq!(calls_after_start, 2);
+    core.shutdown();
+
+    // 2. Restarting the app must NOT re-send already checked notes (even uncategorized ones).
+    let (core, _rx) = Core::start(paths, secrets).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(rt.block_on(server.received_requests()).unwrap().len(), 2, "no duplicate calls on restart");
+
+    // 3. Manually curate `n_chinese` (adds "Privat", sets categories_manual = true), then add two
+    //    new categories ("Einkauf" and "Rezepte"): existing notes — both uncategorized AND already
+    //    categorized/manual — get checked ONLY for the newly added categories.
+    core.add_note_category(&n_chinese, "Privat").unwrap();
+    assert!(core.add_category("Einkauf"));
+    assert!(core.add_category_with_hint("Rezepte", "Kochen"));
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            let notes = core.list_notes();
+            let milk_ok = notes.iter().any(|n| n.path == n_milk && n.categories == vec!["Einkauf".to_string()]);
+            let chinese_ok = notes.iter().any(|n| {
+                n.path == n_chinese && n.categories == vec!["Chinesisch-Kurs".to_string(), "Rezepte".to_string(), "Privat".to_string()]
+            });
+            milk_ok && chinese_ok
+        }),
+        "newly added categories must be evaluated on existing notes and appended: {:?}",
+        core.list_notes()
+    );
+    // Verify delta requests only asked about the new categories, not "Chinesisch-Kurs" again.
+    let reqs = rt.block_on(server.received_requests()).unwrap();
+    for r in &reqs[2..] {
+        let b: serde_json::Value = r.body_json().unwrap();
+        let qs = b["questions"].to_string();
+        assert!(!qs.contains("Chinesisch-Kurs"), "already-checked category must not be re-asked: {qs}");
+    }
+
+    // 4. External file dropped into notes_dir (e.g. mobile sync) is picked up by FolderWatcher.
+    let synced = notes_dir.join("Handy-Notiz.md");
+    std::fs::write(&synced, "# Aus dem Supermarkt\n\nMilch nicht vergessen!\n").unwrap();
+    assert!(
+        wait_until(Duration::from_secs(6), || {
+            core.list_notes().iter().any(|n| n.path == synced && n.categories == vec!["Einkauf".to_string()])
+        }),
+        "externally synced note must get categorized automatically"
+    );
+
+    // 5. Note created via MCP `create_note` gets categorized automatically.
+    let mcp_res = rt
+        .block_on(crate::mcp::handle(
+            &core,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "create_note", "arguments": {"title": "Wok Nudeln", "content": "Nudeln mit Gemüse braten"}}
+            }),
+        ))
+        .unwrap();
+    assert_eq!(mcp_res["result"]["isError"], false);
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            core.list_notes().iter().any(|n| n.title == "Wok Nudeln" && n.categories == vec!["Rezepte".to_string()])
+        }),
+        "MCP-created note must get categorized automatically"
+    );
+
+    core.shutdown();
+}
+
+#[test]
+fn categories_fall_back_to_chat_model_when_decisions_keys_are_absent() {
+    use ln_types::{Category, ChatRole, RoleConfig, TagColor};
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = rt.block_on(async {
+        let s = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "model": "local-chat",
+                "choices": [{"message": {"content": "{\"categories\": [\"c1\"]}"}}],
+                "usage": {"prompt_tokens": 80, "completion_tokens": 10}
+            })))
+            .expect(1)
+            .mount(&s)
+            .await;
+        s
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::in_dir(dir.path());
+    // Empty secret store: neither OpenRouter nor OpenAI API key is set.
+    let secrets = Arc::new(MemoryStore::default());
+    let (core, _rx) = Core::start(paths, secrets).unwrap();
+    let uri = server.uri();
+    core.update_settings(|s| {
+        s.first_run_done = true;
+        s.providers.push(Provider {
+            id: "ollama-test".into(),
+            name: "Ollama".into(),
+            kind: ProviderKind::Ollama,
+            base_url: uri,
+            headers: vec![],
+            is_cloud: false,
+        });
+        s.roles.set(ChatRole::Summary, RoleConfig { provider: "ollama-test".into(), model: "gemma-local".into() });
+        s.categories.list = vec![
+            Category { name: "Chinesisch-Kurs".into(), color: TagColor::Red, hint: String::new() },
+            Category { name: "Steuern".into(), color: TagColor::Blue, hint: "Belege und Finanzamt".into() },
+        ];
+    });
+
+    assert_eq!(core.decisions_status().unwrap(), "Ollama · gemma-local");
+    let p = core.create_note(None).unwrap();
+    std::fs::write(&p, "# Steuererklärung\n\nBelege für das Finanzamt sortieren.\n").unwrap();
+    let got = core.classify_note_now(&p, false).unwrap().unwrap();
+    assert_eq!(got, vec!["Steuern".to_string()]);
+    core.shutdown();
+}

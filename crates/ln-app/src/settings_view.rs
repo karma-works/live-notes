@@ -12,7 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ln_core::Core;
 use ln_core::{ChatGptStatus, UseCost, UseState, UseTask};
-use ln_types::{Category, ChatRole, ChineseScript, DecisionProvider, Lang, RoleConfig, SuggestionFrequency, TranscriptionMode, UiLanguage};
+use ln_types::{ChatRole, ChineseScript, DecisionProvider, Lang, RoleConfig, SuggestionFrequency, TranscriptionMode, UiLanguage};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -81,15 +81,9 @@ impl SettingsView {
     fn add_category(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.category_name.read(cx).value().trim().to_string();
         let hint = self.category_hint.read(cx).value().trim().to_string();
-        if name.is_empty() {
+        if !self.core.add_category_with_hint(&name, &hint) {
             return;
         }
-        self.core.update_settings(|s| {
-            if !s.categories.list.iter().any(|c| c.name.eq_ignore_ascii_case(&name)) {
-                let color = s.categories.next_color();
-                s.categories.list.push(Category { name, color, hint });
-            }
-        });
         self.category_name.update(cx, |i, cx| i.set_value("", window, cx));
         self.category_hint.update(cx, |i, cx| i.set_value("", window, cx));
         cx.notify();

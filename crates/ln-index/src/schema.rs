@@ -25,6 +25,14 @@ const MIGRATIONS: &[&str] = &[
     CREATE VIRTUAL TABLE chunks_fts_cjk USING fts5(text, tokenize = 'trigram');
     CREATE VIRTUAL TABLE chunks_vec USING vec0(embedding int8[256]);
     CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);",
+    // v2 — persistent per-category classification state for notes
+    "CREATE TABLE note_categories (
+        path TEXT NOT NULL,
+        category TEXT NOT NULL,
+        cat_hash INTEGER NOT NULL,
+        state_hash INTEGER NOT NULL,
+        PRIMARY KEY (path, category)
+    );",
 ];
 
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {

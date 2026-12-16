@@ -123,6 +123,7 @@ impl Core {
         let new = unique_path(&path.with_file_name(name), Some(path));
         if new != path {
             nf.rename_to(&new)?;
+            let _ = self.index.lock().move_note_category_checks(path, &new);
         }
         self.emit(CoreEvent::NotesChanged);
         Ok(new)
@@ -148,6 +149,7 @@ impl Core {
         }
         let new = unique_path(&path.with_file_name(format!("{clean}.md")), Some(path));
         std::fs::rename(path, &new).ok()?;
+        let _ = self.index.lock().move_note_category_checks(path, &new);
         self.emit(CoreEvent::NotesChanged);
         Some(new)
     }
@@ -164,6 +166,7 @@ impl Core {
             copy_linked_images(&text, old_dir, &dir);
         }
         std::fs::rename(path, &new)?;
+        let _ = self.index.lock().move_note_category_checks(path, &new);
         self.emit(CoreEvent::NotesChanged);
         Ok(new)
     }
@@ -172,6 +175,7 @@ impl Core {
     /// confirmation in the UI.
     pub fn delete_note(&self, path: &Path) -> Result<()> {
         std::fs::remove_file(path)?;
+        let _ = self.index.lock().clear_note_category_checks(path);
         self.emit(CoreEvent::NotesChanged);
         Ok(())
     }

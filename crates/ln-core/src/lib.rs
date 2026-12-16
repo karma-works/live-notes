@@ -55,7 +55,8 @@ use ln_ai::CostTracker;
 use ln_index::Index;
 use ln_platform::SecretStore;
 use ln_types::{AppPaths, Settings, UiLanguage};
-use parking_lot::{Mutex, RwLock};
+use parking_lot::{Condvar, Mutex, RwLock};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -84,10 +85,11 @@ pub struct Core {
     indexer: indexer::IndexerHandle,
     recording: Mutex<Option<recording::Session>>,
     /// Suggestions for the user's own notes, not yet accepted (kept out of the file).
-    additions: Mutex<std::collections::HashMap<PathBuf, Vec<String>>>,
-    /// Hash of the note text last sent to the decision model, so unchanged notes are not
-    /// sorted again.
-    classified: Mutex<std::collections::HashMap<PathBuf, u64>>,
+    additions: Mutex<HashMap<PathBuf, Vec<String>>>,
+    /// Paths currently being classified, so overlapping triggers wait instead of duplicating calls.
+    classifying: (Mutex<HashSet<PathBuf>>, Condvar),
+    /// Note currently open in edit mode in the UI; background sorting waits until editing ends.
+    editing_note: Mutex<Option<PathBuf>>,
     chatgpt: chatgpt::State,
     /// The shared transcription worker; its model is loaded only while processing audio.
     asr: Mutex<Option<Arc<recording::AsrWorker>>>,
@@ -134,7 +136,8 @@ impl Core {
             indexer: indexer::IndexerHandle::default(),
             recording: Mutex::new(None),
             additions: Mutex::new(Default::default()),
-            classified: Mutex::new(Default::default()),
+            classifying: (Mutex::new(HashSet::new()), Condvar::new()),
+            editing_note: Mutex::new(None),
             chatgpt: Default::default(),
             asr: Mutex::new(None),
             activities: Mutex::new(Vec::new()),
@@ -155,12 +158,20 @@ impl Core {
     }
 
     pub fn update_settings(&self, f: impl FnOnce(&mut Settings)) {
-        let (old_sources, old_clip, new) = {
+        let (old_sources, old_clip, kick_cats, new) = {
             let mut s = self.settings.write();
             let old = s.sources.clone();
             let old_clip = s.clip.clone();
+            let old_cats = (s.categories.list.clone(), s.categories.auto_assign);
+            let old_roles = s.roles.clone();
+            let old_offline = s.privacy.offline_mode;
             f(&mut s);
-            (old, old_clip, s.clone())
+            let kick_cats = s.categories.auto_assign
+                && !s.categories.list.is_empty()
+                && ((s.categories.list.clone(), s.categories.auto_assign) != old_cats
+                    || s.roles != old_roles
+                    || (!s.privacy.offline_mode && old_offline));
+            (old, old_clip, kick_cats, s.clone())
         };
         if let Err(e) = new.save(&self.paths.settings_file()) {
             tracing::error!("saving settings: {e}");
@@ -170,6 +181,9 @@ impl Core {
         }
         if old_clip != new.clip {
             self.sync_clip_server();
+        }
+        if kick_cats {
+            self.indexer.kick_categories();
         }
         self.events.send(CoreEvent::SettingsChanged);
     }
@@ -205,6 +219,9 @@ impl Core {
     pub fn set_api_key(&self, provider: &str, key: &str) -> Result<()> {
         let r = if key.trim().is_empty() { self.secrets.delete(provider) } else { self.secrets.set(provider, key.trim()) };
         r.map_err(|e| Error::User(e.to_string()))?;
+        if !key.trim().is_empty() {
+            self.indexer.kick_categories();
+        }
         self.events.send(CoreEvent::SettingsChanged);
         Ok(())
     }
@@ -351,6 +368,24 @@ impl Core {
     }
 
     // ---- misc ----------------------------------------------------------------------------
+
+    /// Marks `path` as open in edit mode so background category sorting doesn't rewrite the file
+    /// under the user's cursor.
+    pub fn set_editing_note(&self, path: Option<PathBuf>) {
+        *self.editing_note.lock() = path;
+    }
+
+    /// Clears edit-mode protection if `path` is still the active editor note.
+    pub fn clear_editing_note(&self, path: &Path) {
+        let mut g = self.editing_note.lock();
+        if g.as_deref() == Some(path) {
+            *g = None;
+        }
+    }
+
+    pub(crate) fn is_editing_note(&self, path: &Path) -> bool {
+        self.editing_note.lock().as_deref() == Some(path)
+    }
 
     pub(crate) fn emit(&self, e: CoreEvent) {
         self.events.send(e);

@@ -100,3 +100,28 @@ fn quantize_needs_256_dims() {
     let q = quantize(&vec![1.0; 300]).unwrap();
     assert_eq!(q.len(), 256);
 }
+
+#[test]
+fn note_category_checks_persist_move_and_remove() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("i.sqlite");
+    let a = Path::new("/notes/a.md");
+    let b = Path::new("/notes/b.md");
+    {
+        let ix = Index::open(&db).unwrap();
+        ix.set_note_category_checks(a, 111, &[("Kurs".into(), 10), ("Arbeit".into(), 20)]).unwrap();
+        ix.set_note_category_checks(a, 111, &[("Steuern".into(), 30)]).unwrap();
+    }
+    let ix = Index::open(&db).unwrap();
+    let checks = ix.note_category_checks(a).unwrap();
+    assert_eq!(checks.len(), 3);
+    assert_eq!(checks.get("Kurs"), Some(&(10, 111)));
+    assert_eq!(checks.get("Steuern"), Some(&(30, 111)));
+
+    ix.move_note_category_checks(a, b).unwrap();
+    assert!(ix.note_category_checks(a).unwrap().is_empty());
+    assert_eq!(ix.note_category_checks(b).unwrap().len(), 3);
+
+    ix.remove_file(b).unwrap();
+    assert!(ix.note_category_checks(b).unwrap().is_empty());
+}

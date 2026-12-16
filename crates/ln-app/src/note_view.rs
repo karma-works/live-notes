@@ -103,6 +103,9 @@ impl NoteView {
         v.refresh_meta();
         v.categories_at_edit = v.categories.clone();
         if mode == Mode::Edit {
+            if !v.external {
+                v.core.set_editing_note(Some(v.file.path.clone()));
+            }
             v.focus_editor(window, cx);
         }
         v
@@ -119,6 +122,7 @@ impl NoteView {
     /// Saves and, if the text changed while editing, sorts the note into its categories
     /// (one request to the decision model). Called when leaving the editor or the note.
     pub fn finish_editing(&mut self, cx: &mut Context<Self>) {
+        self.core.clear_editing_note(&self.file.path);
         self.save_now(cx);
         if !self.edited || self.dirty || self.conflict {
             return;
@@ -165,7 +169,11 @@ impl NoteView {
         self.save_now(cx);
         match self.core.rename_note(&self.file.path, &new) {
             Ok(path) => {
-                self.file.path = path.clone();
+                let old = std::mem::replace(&mut self.file.path, path.clone());
+                if self.mode == Mode::Edit && !self.external {
+                    self.core.clear_editing_note(&old);
+                    self.core.set_editing_note(Some(path.clone()));
+                }
                 self.reload(window, cx);
                 cx.emit(NoteViewEvent::Moved(Some(path)));
             }
@@ -304,10 +312,14 @@ impl NoteView {
         match self.mode {
             Mode::Read => {
                 self.mode = Mode::Edit;
+                if !self.external {
+                    self.core.set_editing_note(Some(self.file.path.clone()));
+                }
                 self.categories_at_edit = self.categories.clone();
                 self.focus_editor(window, cx);
             }
             Mode::Edit => {
+                self.core.clear_editing_note(&self.file.path);
                 self.finish_editing(cx);
                 self.blocks = blocks(&self.text);
                 self.mode = Mode::Read;
@@ -338,7 +350,11 @@ impl NoteView {
                 if !self.external
                     && let Some(new) = self.core.auto_name_note(&self.file.path)
                 {
-                    self.file.path = new.clone();
+                    let old = std::mem::replace(&mut self.file.path, new.clone());
+                    if self.mode == Mode::Edit {
+                        self.core.clear_editing_note(&old);
+                        self.core.set_editing_note(Some(new.clone()));
+                    }
                     let _ = self.file.reload();
                     cx.emit(NoteViewEvent::Moved(Some(new)));
                 }
@@ -807,5 +823,11 @@ fn timestamp_cell(l: &ln_notes::TranscriptLine, row: usize, cx: &App) -> AnyElem
             .on_click(move |_, _, cx| cx.open_url(&url))
             .into_any_element(),
         None => div().text_color(cx.theme().muted_foreground).child(time).into_any_element(),
+    }
+}
+
+impl Drop for NoteView {
+    fn drop(&mut self) {
+        self.core.clear_editing_note(&self.file.path);
     }
 }

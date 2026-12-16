@@ -14,6 +14,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 enum Cmd {
     ResyncAll,
     Kick,
+    KickCategories,
     Shutdown,
 }
 
@@ -34,6 +35,10 @@ impl IndexerHandle {
     /// Wake up (e.g. the embedding model just arrived).
     pub fn kick(&self) {
         self.send(Cmd::Kick)
+    }
+    /// Wake up for category sorting (new category added, key saved, fallback model ready).
+    pub fn kick_categories(&self) {
+        self.send(Cmd::KickCategories)
     }
     pub fn shutdown(&self) {
         self.send(Cmd::Shutdown)
@@ -61,12 +66,28 @@ fn run(weak: Weak<Core>, rx: Receiver<Cmd>) {
     let mut pending: HashSet<PathBuf> = HashSet::new();
     let mut last_event = Instant::now();
     let mut resync_needed = false;
+    let mut classify_due: Option<Instant> = None;
+    let mut classify_backoff_until: Option<Instant> = None;
+    let mut last_classify_sweep = Instant::now();
     loop {
-        let timeout = if pending.is_empty() { Duration::from_secs(3) } else { Duration::from_millis(400) };
+        let now = Instant::now();
+        let timeout = if !pending.is_empty() {
+            Duration::from_millis(400)
+        } else if let Some(due) = classify_due.filter(|_| classify_backoff_until.is_none_or(|b| now >= b)) {
+            due.saturating_duration_since(now).min(Duration::from_secs(3))
+        } else {
+            Duration::from_secs(3)
+        };
         select! {
             recv(rx) -> m => match m {
-                Ok(Cmd::ResyncAll) => resync_needed = true,
-                Ok(Cmd::Kick) => {}
+                Ok(Cmd::ResyncAll) => {
+                    resync_needed = true;
+                    classify_backoff_until = None;
+                }
+                Ok(Cmd::Kick) | Ok(Cmd::KickCategories) => {
+                    classify_backoff_until = None;
+                    classify_due = Some(Instant::now() + Duration::from_millis(250));
+                }
                 Ok(Cmd::Shutdown) | Err(_) => return,
             },
             recv(watch_rx) -> ev => {
@@ -108,6 +129,7 @@ fn run(weak: Weak<Core>, rx: Receiver<Cmd>) {
                 core.emit(CoreEvent::SourcesChanged);
             }
             core.emit(CoreEvent::NotesChanged);
+            classify_due = Some(Instant::now());
         }
         if !pending.is_empty() && last_event.elapsed() > Duration::from_millis(800) {
             let notes_dir = core.notes_dir();
@@ -132,10 +154,22 @@ fn run(weak: Weak<Core>, rx: Receiver<Cmd>) {
             }
             if notes_touched {
                 core.emit(CoreEvent::NotesChanged);
+                classify_due = Some(Instant::now());
             }
             core.emit(CoreEvent::SourcesChanged);
         }
         embed_pending(&core, &rx);
+        let now = Instant::now();
+        if classify_backoff_until.is_none_or(|b| now >= b)
+            && (classify_due.is_some_and(|due| now >= due) || last_classify_sweep.elapsed() >= Duration::from_secs(30))
+        {
+            classify_due = None;
+            last_classify_sweep = now;
+            if let Err(e) = core.classify_pending_notes(&rx_peek(&rx)) {
+                tracing::warn!("background category sorting paused after error: {e}");
+                classify_backoff_until = Some(Instant::now() + Duration::from_secs(60));
+            }
+        }
     }
 }
 
