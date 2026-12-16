@@ -135,7 +135,10 @@ impl Core {
                 let r = me.chatgpt_sign_in_blocking(consent);
                 me.chatgpt.signing_in.store(false, Ordering::Relaxed);
                 match r {
-                    Ok(first) => me.emit(CoreEvent::ChatGptChanged { first_sign_in: first }),
+                    Ok(first) => {
+                        me.indexer.kick_categories();
+                        me.emit(CoreEvent::ChatGptChanged { first_sign_in: first });
+                    }
                     Err(msg) => {
                         me.emit(CoreEvent::ChatGptChanged { first_sign_in: false });
                         if let Some(m) = msg {

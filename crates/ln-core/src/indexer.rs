@@ -14,6 +14,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 enum Cmd {
     ResyncAll,
     Kick,
+    KickCategories,
     Shutdown,
 }
 
@@ -34,6 +35,10 @@ impl IndexerHandle {
     /// Wake up (e.g. the embedding model just arrived).
     pub fn kick(&self) {
         self.send(Cmd::Kick)
+    }
+    /// Wake up for category sorting (new category added, key saved, fallback model ready).
+    pub fn kick_categories(&self) {
+        self.send(Cmd::KickCategories)
     }
     pub fn shutdown(&self) {
         self.send(Cmd::Shutdown)
@@ -61,12 +66,28 @@ fn run(weak: Weak<Core>, rx: Receiver<Cmd>) {
     let mut pending: HashSet<PathBuf> = HashSet::new();
     let mut last_event = Instant::now();
     let mut resync_needed = false;
+    let mut classify_due: Option<Instant> = None;
+    let mut classify_backoff_until: Option<Instant> = None;
+    let mut last_classify_sweep = Instant::now();
     loop {
-        let timeout = if pending.is_empty() { Duration::from_secs(3) } else { Duration::from_millis(400) };
+        let now = Instant::now();
+        let timeout = if !pending.is_empty() {
+            Duration::from_millis(400)
+        } else if let Some(due) = classify_due.filter(|_| classify_backoff_until.is_none_or(|b| now >= b)) {
+            due.saturating_duration_since(now).min(Duration::from_secs(3))
+        } else {
+            Duration::from_secs(3)
+        };
         select! {
             recv(rx) -> m => match m {
-                Ok(Cmd::ResyncAll) => resync_needed = true,
-                Ok(Cmd::Kick) => {}
+                Ok(Cmd::ResyncAll) => {
+                    resync_needed = true;
+                    classify_backoff_until = None;
+                }
+                Ok(Cmd::Kick) | Ok(Cmd::KickCategories) => {
+                    classify_backoff_until = None;
+                    classify_due = Some(Instant::now() + Duration::from_millis(250));
+                }
                 Ok(Cmd::Shutdown) | Err(_) => return,
             },
             recv(watch_rx) -> ev => {
@@ -108,23 +129,24 @@ fn run(weak: Weak<Core>, rx: Receiver<Cmd>) {
                 core.emit(CoreEvent::SourcesChanged);
             }
             core.emit(CoreEvent::NotesChanged);
+            classify_due = Some(Instant::now());
         }
         if !pending.is_empty() && last_event.elapsed() > Duration::from_millis(800) {
             let notes_dir = core.notes_dir();
             let mut notes_touched = false;
-            for p in pending.drain() {
+            for raw in pending.drain() {
+                let Some((id, p)) = match_watched_root(&raw, &roots.list) else { continue };
                 if p.starts_with(&notes_dir) && p.extension().is_some_and(|e| e == "md") {
                     notes_touched = true;
                     core.emit(CoreEvent::NoteFileChanged(p.clone()));
                 }
-                let Some((id, ..)) = roots.list.iter().find(|r| p.starts_with(&r.1)) else { continue };
                 // Images of notes are not indexed (the scan skips them as well).
                 if ln_ingest::in_note_assets(&notes_dir, &p) {
                     continue;
                 }
                 if p.is_file() {
                     if let Some(f) = scanned(&p) {
-                        let _ = index_one(&core, *id, &f);
+                        let _ = index_one(&core, id, &f);
                     }
                 } else if !p.exists() {
                     let _ = core.index.lock().remove_file(&p);
@@ -132,16 +154,71 @@ fn run(weak: Weak<Core>, rx: Receiver<Cmd>) {
             }
             if notes_touched {
                 core.emit(CoreEvent::NotesChanged);
+                classify_due = Some(Instant::now());
             }
             core.emit(CoreEvent::SourcesChanged);
         }
         embed_pending(&core, &rx);
+        let now = Instant::now();
+        if classify_backoff_until.is_none_or(|b| now >= b)
+            && (classify_due.is_some_and(|due| now >= due) || last_classify_sweep.elapsed() >= Duration::from_secs(30))
+        {
+            classify_due = None;
+            last_classify_sweep = now;
+            if let Err(e) = core.classify_pending_notes(&rx_peek(&rx)) {
+                tracing::warn!("background category sorting paused after error: {e}");
+                classify_backoff_until = Some(Instant::now() + Duration::from_secs(60));
+            }
+        }
     }
 }
 
 /// Stops long work when a new command arrives.
 fn rx_peek(rx: &Receiver<Cmd>) -> impl Fn() -> bool + '_ {
     move || !rx.is_empty()
+}
+
+/// Maps a watcher event path back to its configured root. On macOS, FSEvents reports canonical
+/// paths (`/private/var/…`) even when the watched folder uses a symlink (`/var/…`).
+fn match_watched_root(p: &Path, roots: &[(i64, PathBuf, bool, Vec<String>)]) -> Option<(i64, PathBuf)> {
+    if let Some((id, ..)) = roots.iter().find(|r| p.starts_with(&r.1)) {
+        return Some((*id, p.to_path_buf()));
+    }
+    let real_p = canonicalize_allow_missing(p);
+    for (id, root, ..) in roots {
+        let Ok(real_root) = root.canonicalize() else { continue };
+        if let Ok(rel) = p.strip_prefix(&real_root) {
+            return Some((*id, root.join(rel)));
+        }
+        if let Some(rp) = &real_p
+            && let Ok(rel) = rp.strip_prefix(&real_root)
+        {
+            return Some((*id, root.join(rel)));
+        }
+    }
+    None
+}
+
+/// Canonicalizes `p`, falling back to its deepest existing ancestor when `p` was just deleted.
+fn canonicalize_allow_missing(p: &Path) -> Option<PathBuf> {
+    if let Ok(real) = p.canonicalize() {
+        return Some(real);
+    }
+    let mut cur = p;
+    let mut tail = Vec::new();
+    while let Some(parent) = cur.parent() {
+        if let Some(name) = cur.file_name() {
+            tail.push(name);
+        }
+        if let Ok(mut base) = parent.canonicalize() {
+            for part in tail.into_iter().rev() {
+                base.push(part);
+            }
+            return Some(base);
+        }
+        cur = parent;
+    }
+    None
 }
 
 fn sources(core: &Arc<Core>) -> Roots {
@@ -326,4 +403,28 @@ fn embed_one_by_one(core: &Arc<Core>, texts: &[String]) -> Option<Vec<Vec<f32>>>
         }
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_canonical_watcher_paths_back_to_symlinked_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("private_notes");
+        let link = dir.path().join("notes");
+        std::fs::create_dir_all(&real).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let file_real = real.join("2026/Handy.md");
+        std::fs::create_dir_all(file_real.parent().unwrap()).unwrap();
+        std::fs::write(&file_real, "# Handy\n").unwrap();
+
+        let roots = vec![(7, link.clone(), true, vec![])];
+        assert_eq!(match_watched_root(&file_real, &roots), Some((7, link.join("2026/Handy.md"))));
+        // Removed files do not exist anymore; prefix stripping on `real` still maps them back.
+        let deleted_real = real.join("2026/Deleted.md");
+        assert_eq!(match_watched_root(&deleted_real, &roots), Some((7, link.join("2026/Deleted.md"))));
+    }
 }

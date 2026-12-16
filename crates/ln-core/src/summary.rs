@@ -80,6 +80,7 @@ pub fn summarize(core: &Arc<Core>, path: &Path) -> Option<PathBuf> {
         let target = path.parent().unwrap_or(Path::new(".")).join(name.file_name().unwrap());
         let target = unique_path(&target, Some(path));
         if target != path && nf.rename_to(&target).is_ok() {
+            let _ = core.index.lock().move_note_category_checks(path, &target);
             final_path = target;
         }
     }
@@ -188,6 +189,7 @@ fn consolidate(core: &Arc<Core>, path: &Path) -> Option<PathBuf> {
         let name = recording_file_name(&created, Some(&doc.title), ui);
         let target = unique_path(&path.parent().unwrap_or(Path::new(".")).join(name.file_name().unwrap()), Some(path));
         if target != path && nf.rename_to(&target).is_ok() {
+            let _ = core.index.lock().move_note_category_checks(path, &target);
             final_path = target;
         }
     }

@@ -342,7 +342,59 @@ impl Index {
             st.query_map([path_str(path)], |r| r.get(0))?.collect::<Result<_, _>>()?
         };
         self.delete_chunk_aux(&ids)?;
-        self.conn.execute("DELETE FROM files WHERE path = ?1", [path_str(path)])?;
+        let p = path_str(path);
+        self.conn.execute("DELETE FROM files WHERE path = ?1", [&p])?;
+        self.conn.execute("DELETE FROM note_categories WHERE path = ?1", [&p])?;
+        Ok(())
+    }
+
+    // ---- note category checks ------------------------------------------------------------
+
+    /// Categories already evaluated for `path`: `category_name -> (cat_hash, state_hash)`.
+    pub fn note_category_checks(&self, path: &Path) -> Result<HashMap<String, (i64, i64)>> {
+        let mut st = self.conn.prepare("SELECT category, cat_hash, state_hash FROM note_categories WHERE path = ?1")?;
+        let rows = st.query_map([path_str(path)], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))))?;
+        let mut out = HashMap::new();
+        for r in rows {
+            let (cat, pair) = r?;
+            out.insert(cat, pair);
+        }
+        Ok(out)
+    }
+
+    /// Records that `checks` (`(category_name, cat_hash)`) were evaluated against `state_hash`.
+    pub fn set_note_category_checks(&self, path: &Path, state_hash: i64, checks: &[(String, i64)]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let p = path_str(path);
+        {
+            let mut ins = tx.prepare(
+                "INSERT INTO note_categories(path, category, cat_hash, state_hash) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(path, category) DO UPDATE SET cat_hash = excluded.cat_hash, state_hash = excluded.state_hash",
+            )?;
+            for (cat, ch) in checks {
+                ins.execute(params![p, cat, ch, state_hash])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Clears all stored category evaluations for `path`.
+    pub fn clear_note_category_checks(&self, path: &Path) -> Result<()> {
+        self.conn.execute("DELETE FROM note_categories WHERE path = ?1", [path_str(path)])?;
+        Ok(())
+    }
+
+    /// Moves stored category evaluations when a note is renamed or moved.
+    pub fn move_note_category_checks(&self, from: &Path, to: &Path) -> Result<()> {
+        if from == to {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let (f, t) = (path_str(from), path_str(to));
+        tx.execute("DELETE FROM note_categories WHERE path = ?1", [&t])?;
+        tx.execute("UPDATE note_categories SET path = ?2 WHERE path = ?1", params![f, t])?;
+        tx.commit()?;
         Ok(())
     }
 

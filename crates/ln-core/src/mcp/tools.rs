@@ -103,7 +103,7 @@ pub(crate) async fn call(core: &Arc<Core>, name: &str, args: Value) -> Option<Va
     let result = match name {
         "search_notes" => blocking(core, args, search_notes).await,
         "read_note" => blocking(core, args, read_note).await,
-        "create_note" => blocking(core, args, create_note).await,
+        "create_note" => blocking_arc(core, args, create_note).await,
         "clip_url" => clip_url(core, &args).await,
         "clip_status" => clip_status(core, &args),
         _ => return None,
@@ -116,6 +116,11 @@ pub(crate) async fn call(core: &Arc<Core>, name: &str, args: Value) -> Option<Va
 
 /// Index, embedding model and files block; keep them off the async runtime.
 async fn blocking(core: &Arc<Core>, args: Value, f: fn(&Core, &Value) -> Result<Value, String>) -> Result<Value, String> {
+    let core = core.clone();
+    tokio::task::spawn_blocking(move || f(&core, &args)).await.map_err(|e| e.to_string())?
+}
+
+async fn blocking_arc(core: &Arc<Core>, args: Value, f: fn(&Arc<Core>, &Value) -> Result<Value, String>) -> Result<Value, String> {
     let core = core.clone();
     tokio::task::spawn_blocking(move || f(&core, &args)).await.map_err(|e| e.to_string())?
 }
@@ -197,7 +202,7 @@ fn read_note(core: &Core, args: &Value) -> Result<Value, String> {
     Ok(out)
 }
 
-fn create_note(core: &Core, args: &Value) -> Result<Value, String> {
+fn create_note(core: &Arc<Core>, args: &Value) -> Result<Value, String> {
     let title = required(args, "title")?.split_whitespace().collect::<Vec<_>>().join(" ");
     let content = args.get("content").and_then(Value::as_str).unwrap_or("").trim();
     if content.len() > MAX_NOTE_BYTES {
@@ -227,6 +232,7 @@ fn create_note(core: &Core, args: &Value) -> Result<Value, String> {
     core.emit(CoreEvent::NotesChanged);
     core.emit(CoreEvent::NoteFileChanged(path.clone()));
     core.indexer.kick();
+    core.classify_note(&path);
     Ok(json!({"path": display_path(&root, &path).0, "title": title}))
 }
 

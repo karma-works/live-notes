@@ -348,6 +348,7 @@ impl Core {
                 path = p;
             }
         }
+        self.classify_note(&path);
         let title = std::fs::read_to_string(&path)
             .ok()
             .and_then(|t| Note::parse(&t).ok())
@@ -448,7 +449,7 @@ impl Core {
     }
 
     /// A note with the given text, filed like recordings (`YYYY/MM/…`) so it shows under today.
-    fn text_note(&self, title: Option<String>, text: String, source: Option<&str>) -> Result<(PathBuf, String), String> {
+    fn text_note(self: &Arc<Self>, title: Option<String>, text: String, source: Option<&str>) -> Result<(PathBuf, String), String> {
         let ui = self.ui_language();
         let created = Local::now().fixed_offset();
         let title = title.unwrap_or_else(|| {
@@ -477,6 +478,7 @@ impl Core {
         self.emit(CoreEvent::NotesChanged);
         self.emit(CoreEvent::NoteFileChanged(path.clone()));
         self.indexer.kick();
+        self.classify_note(&path);
         Ok((path, title))
     }
 
